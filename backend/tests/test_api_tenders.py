@@ -166,6 +166,15 @@ def test_filter_text_search(client: TestClient, everything: list[dict]) -> None:
     assert _get(client, q="zzz-nessun-risultato")["total"] == 0
 
 
+def test_text_search_by_publication_number(client: TestClient, everything: list[dict]) -> None:
+    tender = everything[0]
+    number = tender["publication_number"]
+    for q in (number, number.split("-")[0]):
+        body = _get(client, q=q, include_discarded=True, page_size=100)
+        assert tender["id"] in _ids(body)
+    assert _get(client, q="999999-1999", include_discarded=True)["total"] == 0
+
+
 def test_filters_are_combined_with_and(client: TestClient, everything: list[dict]) -> None:
     body = _get(client, min_score=3, cpv="72", report_status="none", page_size=100)
     expected = _expected_ids(

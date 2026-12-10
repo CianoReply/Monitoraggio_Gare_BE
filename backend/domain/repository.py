@@ -169,7 +169,8 @@ def list_tenders(
       scadenza in [da 00:00, a+1 00:00). Le gare senza scadenza sono escluse se il filtro c'è.
     - `min_value`/`max_value`: le gare senza importo sono escluse se il filtro c'è.
     - `report_status`: `none` / `to_review` / `verified` (ADR-012).
-    - `q`: testo cercato (senza distinzione di maiuscole) in titolo, descrizione ed ente; max 200.
+    - `q`: testo cercato (senza distinzione di maiuscole) in titolo, descrizione, ente e numero
+      di pubblicazione (anche in parte, es. `228503` per `228503-2026`); max 200.
     - `include_discarded`: se `False` esclude le gare con `discard_reason` (ADR-012).
     - `page` da 1; `page_size` da 1 a 100.
     - `is_relevant`, `publication_from`, `publication_to`: NON fanno parte di `GET /tenders`;
@@ -233,6 +234,7 @@ def list_tenders(
                 func.lower(Tender.title).like(pattern, escape="\\"),
                 func.lower(func.coalesce(Tender.description, "")).like(pattern, escape="\\"),
                 func.lower(Tender.buyer_name).like(pattern, escape="\\"),
+                func.lower(Tender.publication_number).like(pattern, escape="\\"),
             )
         )
 
