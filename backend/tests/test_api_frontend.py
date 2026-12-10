@@ -301,6 +301,16 @@ def test_search(client: TestClient, engine: Engine) -> None:
     assert client.get("/api/search", params={"q": "a\x00"}).status_code == 422
 
 
+def test_search_by_publication_number(client: TestClient, engine: Engine) -> None:
+    with session_of(engine) as s:
+        tender = s.scalars(select(Tender).order_by(Tender.id)).first()
+    assert tender is not None
+    for q in (tender.publication_number, tender.publication_number.split("-")[0]):
+        found = client.get("/api/search", params={"q": q}).json()
+        assert str(tender.id) in {i["id"] for i in found}
+    assert client.get("/api/search", params={"q": "999999-1999"}).json() == []
+
+
 def test_local_formats() -> None:
     moment = datetime(2026, 10, 25, 10, 30, tzinfo=UTC)  # dopo il cambio dell'ora: +01:00
     assert frontend.local_minutes(moment) == "2026-10-25T11:30"

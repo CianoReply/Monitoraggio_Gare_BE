@@ -203,6 +203,15 @@ def test_list_filter_text_query_is_case_insensitive_and_escapes_wildcards(
     assert list_tenders(session, q="   ").total == 4
 
 
+def test_list_filter_text_query_matches_publication_number(session: Session) -> None:
+    _add(session, "228503-2026", title="Servizi cloud")
+    _add(session, "731200-2026", title="Altro")
+    assert _numbers(session, q="228503-2026") == ["228503-2026"]
+    assert _numbers(session, q="  228503  ") == ["228503-2026"]
+    assert sorted(_numbers(session, q="-2026")) == ["228503-2026", "731200-2026"]
+    assert list_tenders(session, q="999999-2026").total == 0
+
+
 def test_list_derives_report_status_in_items_and_filter(session: Session) -> None:
     a = _add(session, "a", 5)
     b = _add(session, "b", 4)

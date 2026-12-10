@@ -206,6 +206,19 @@ def test_text_search_is_case_insensitive_and_escapes_wildcards(pg_session: Sessi
     assert list_tenders(pg_session, q="%").total == 1
 
 
+def test_text_search_matches_publication_number(pg_session: Session) -> None:
+    _add(pg_session, "228503-2026", title="Servizi cloud")
+    _add(pg_session, "731200-2026", title="Altro")
+
+    def numbers(q: str) -> list[str]:
+        return sorted(r.tender.publication_number for r in list_tenders(pg_session, q=q).items)
+
+    assert numbers("228503-2026") == ["228503-2026"]
+    assert numbers("228503") == ["228503-2026"]
+    assert numbers("-2026") == ["228503-2026", "731200-2026"]
+    assert numbers("999999-2026") == []
+
+
 def test_report_status_filter_and_derived_status(pg_session: Session) -> None:
     a = _add(pg_session, "a", 5)
     b = _add(pg_session, "b", 4)

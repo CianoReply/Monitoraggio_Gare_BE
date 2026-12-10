@@ -71,7 +71,7 @@ paths:
           schema: {type: string, enum: [none, to_review, verified]}
         - name: q
           in: query
-          description: Ricerca testuale (senza distinzione tra maiuscole e minuscole) su titolo, descrizione ed ente.
+          description: Ricerca testuale (senza distinzione tra maiuscole e minuscole) su titolo, descrizione, ente e numero di pubblicazione.
           schema: {type: string, minLength: 1, maxLength: 200}
         - name: include_discarded
           in: query

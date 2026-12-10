@@ -123,7 +123,10 @@ def list_decided(session: Session) -> Sequence[Tender]:
 
 
 def search(session: Session, text: str, limit: int = SEARCH_LIMIT) -> list[Tender]:
-    """Ricerca su titolo, descrizione ed ente (anche gare scartate), dalla più pertinente."""
+    """Ricerca su titolo, descrizione, ente e numero di pubblicazione.
+
+    Include anche le gare scartate; dalla più pertinente.
+    """
     query = text.strip()
     if not query:
         return []
