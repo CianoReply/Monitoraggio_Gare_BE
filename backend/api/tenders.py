@@ -1,5 +1,6 @@
 """Endpoint delle gare e dei loro documenti."""
 
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -9,7 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.api.convert import aware
-from backend.api.deps import get_session
+from backend.api.deps import QueryEmbedder, get_query_embedder, get_session
 from backend.api.errors import ApiError, error_responses
 from backend.api.schemas import (
     MAX_AMOUNT,
@@ -25,12 +26,17 @@ from backend.api.schemas import (
     at_most,
 )
 from backend.domain import repository
+from backend.domain.embeddings import EmbeddingError
 from backend.domain.models import Document as DocumentModel
 from backend.domain.models import Tender as TenderModel
 from backend.domain.repository import InvalidQueryError, TenderRow
 
 ROME = ZoneInfo("Europe/Rome")
 router = APIRouter(tags=["tenders"])
+logger = logging.getLogger(__name__)
+SEMANTIC_UNAVAILABLE = (
+    "La ricerca per significato non è disponibile; riprova più tardi o usa mode=text."
+)
 
 
 def tender_from_row(row: TenderRow) -> Tender:
@@ -39,11 +45,14 @@ def tender_from_row(row: TenderRow) -> Tender:
     La scadenza è mostrata in Europe/Rome; `created_at` e `updated_at` restano in UTC.
     """
     tender = row.tender
-    data = {name: getattr(tender, name) for name in Tender.model_fields if name != "report_status"}
+    computed = ("report_status", "similarity", "match")
+    data = {name: getattr(tender, name) for name in Tender.model_fields if name not in computed}
     if tender.submission_deadline is not None:
         data["submission_deadline"] = aware(tender.submission_deadline).astimezone(ROME)
     data["created_at"] = aware(tender.created_at)
     data["updated_at"] = aware(tender.updated_at)
+    if row.match is not None:  # solo ricerca per significato (ADR-017)
+        data.update(similarity=row.similarity, match=row.match)
     return Tender.model_validate({**data, "report_status": row.report_status})
 
 
@@ -52,10 +61,12 @@ def tender_from_row(row: TenderRow) -> Tender:
     operation_id="listTenders",
     summary="Elenco gare",
     response_model=TenderList,
-    responses=error_responses(422),
+    response_model_exclude_unset=True,
+    responses=error_responses(422, 503),
 )
 def list_tenders(
     session: Annotated[Session, Depends(get_session)],
+    embedder: Annotated[QueryEmbedder | None, Depends(get_query_embedder)],
     min_score: Annotated[int | None, Query(ge=1, le=5)] = None,
     cpv: Annotated[str | None, Query(pattern=r"^[0-9]{2,8}$")] = None,
     deadline_from: Annotated[date | None, YEAR_RANGE] = None,
@@ -68,27 +79,64 @@ def list_tenders(
     ] = None,
     report_status: ReportStatusFilter | None = None,
     q: Annotated[str | None, Query(min_length=1, max_length=200), NO_NUL] = None,
+    mode: Literal["text", "semantic", "hybrid"] = "text",
+    min_similarity: Annotated[float | None, Query(ge=-1, le=1, allow_inf_nan=False)] = None,
     include_discarded: bool = False,
-    sort: Literal["relevance", "deadline", "published"] = "relevance",
+    sort: Literal["relevance", "deadline", "published", "similarity"] | None = None,
     page: PageNumber = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> TenderList:
     # Filtri, ordinamento e paginazione sono del repository: qui solo traduzione dei tipi.
+    filters = {
+        "min_score": min_score,
+        "cpv": cpv,
+        "deadline_from": deadline_from,
+        "deadline_to": deadline_to,
+        "min_value": None if min_value is None else Decimal(str(min_value)),
+        "max_value": None if max_value is None else Decimal(str(max_value)),
+        "report_status": report_status,
+        "q": q,
+        "include_discarded": include_discarded,
+        "page": page,
+        "page_size": page_size,
+    }
+    if mode == "text":
+        if sort == "similarity" or min_similarity is not None:
+            raise ApiError(
+                422,
+                "validation_error",
+                "sort=similarity e min_similarity richiedono mode=semantic o mode=hybrid.",
+            )
+        try:
+            result = repository.list_tenders(session, sort=sort or "relevance", **filters)
+        except InvalidQueryError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from exc
+        return TenderList(
+            items=[tender_from_row(row) for row in result.items],
+            total=result.total,
+            page=result.page,
+            page_size=result.page_size,
+        )
+
+    if q is None or not q.strip():
+        raise ApiError(422, "validation_error", f"q: obbligatorio con mode={mode}.")
+    if embedder is None:
+        raise ApiError(503, "semantic_search_unavailable", SEMANTIC_UNAVAILABLE)
     try:
-        result = repository.list_tenders(
+        vector = embedder.embed_query(q)
+    except EmbeddingError as exc:
+        logger.warning("Ricerca per significato non disponibile: %s", exc)
+        raise ApiError(503, "semantic_search_unavailable", SEMANTIC_UNAVAILABLE) from exc
+    threshold = embedder.settings.min_similarity if min_similarity is None else min_similarity
+    try:
+        result = repository.search_tenders(
             session,
-            min_score=min_score,
-            cpv=cpv,
-            deadline_from=deadline_from,
-            deadline_to=deadline_to,
-            min_value=None if min_value is None else Decimal(str(min_value)),
-            max_value=None if max_value is None else Decimal(str(max_value)),
-            report_status=report_status,
-            q=q,
-            include_discarded=include_discarded,
-            sort=sort,
-            page=page,
-            page_size=page_size,
+            query_vector=vector,
+            model=embedder.settings.model,
+            mode=mode,
+            min_similarity=threshold,
+            sort=sort or "similarity",
+            **filters,
         )
     except InvalidQueryError as exc:
         raise ApiError(422, "validation_error", str(exc)) from exc
@@ -97,6 +145,7 @@ def list_tenders(
         total=result.total,
         page=result.page,
         page_size=result.page_size,
+        not_embedded=result.not_embedded,
     )
 
 
@@ -105,6 +154,7 @@ def list_tenders(
     operation_id="getTender",
     summary="Dettaglio di una gara",
     response_model=Tender,
+    response_model_exclude_unset=True,  # `similarity` e `match` solo nell'elenco (ADR-017)
     responses=error_responses(404, 422),
 )
 def get_tender(id: PositiveId, session: Annotated[Session, Depends(get_session)]) -> Tender:

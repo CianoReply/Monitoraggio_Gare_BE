@@ -42,3 +42,9 @@ Configura il log JSON; all'avvio chiude `failed` le esecuzioni rimaste `running`
 - `backend/api/frontend.py` implementa il §6 di `Monitoraggio_Gare_FE/HANDOFF.md`: `GET /api/monitoring/status`, `GET /api/tenders?published=today|watch=active|decided=true`, `GET /api/tenders/{id}`, `GET /api/search?q=`, `PUT /api/tenders/{id}/watch`, `POST /api/tenders/{id}/decision`, `PATCH /api/tenders/{id}/report/fields/{fieldId}`.
 - Fuori da `/docs` e da `docs/API_CONTRACT.yaml` (il test di parità resta valido). Logica nel dominio (`workflow.py`, `reports.review_field`).
 - Utente: intestazione `X-User-Name` (il frontend la invia), altrimenti `FRONTEND_DEFAULT_USER`. Test in `backend/tests/test_api_frontend.py`.
+
+## Ricerca per significato (ADR-017, T6.3)
+- `GET /tenders`: `mode=text` (predefinito, come prima), `semantic`, `hybrid`; `min_similarity` e `sort=similarity` solo con `semantic`/`hybrid` (altrimenti `422`); `q` obbligatorio con `semantic`/`hybrid`. Logica nel dominio (`repository.search_tenders`).
+- `similarity` e `match` sugli item e `not_embedded` sulla lista compaiono solo con `semantic`/`hybrid` (`response_model_exclude_unset`); `GET /tenders/{id}` non li ha.
+- `deps.get_query_embedder`: client da `EMBEDDING_*`, con cache LRU (256 frasi) dei vettori delle query. Non configurato o servizio giù: `503` `semantic_search_unavailable`; nei log solo il tipo di errore, mai la query.
+- Test: `backend/tests/test_api_semantic.py` (embedding finto `backend/tests/embedding_helpers.py`, override di `get_query_embedder`).
