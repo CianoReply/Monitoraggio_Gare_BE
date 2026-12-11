@@ -27,7 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.domain.models import Base, Report, ReportStatus
+from backend.domain.models import Base, Report, ReportStatus, include_object
 from backend.domain.repository import list_tenders, upsert_tender
 from backend.domain.schemas import TenderEvaluation
 from backend.tests.domain.conftest import make_tender
@@ -99,7 +99,8 @@ def test_alembic_upgrade_and_downgrade(pg_engine: Engine) -> None:
     command.upgrade(cfg, "head")
     assert TABLES <= set(inspect(pg_engine).get_table_names())
     with pg_engine.connect() as connection:
-        assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
+        context = MigrationContext.configure(connection, opts={"include_object": include_object})
+        assert compare_metadata(context, Base.metadata) == []
     command.downgrade(cfg, "base")
     assert not TABLES & set(inspect(pg_engine).get_table_names())
 
@@ -252,3 +253,113 @@ def test_cpv_prefix_filter(pg_session: Session) -> None:
 def test_huge_offset_is_rejected_before_postgres(pg_session: Session) -> None:
     with pytest.raises(ValueError, match="page troppo grande"):
         list_tenders(pg_session, page=10**15)
+
+
+# --- Ricerca per significato con pgvector (ADR-017) ---
+
+
+def _embed(session: Session, tender_id: int, text_: str, model: str = "fake-model") -> None:
+    from backend.domain.embeddings import content_hash
+    from backend.domain.repository import save_tender_embedding
+    from backend.tests.embedding_helpers import DIMENSIONS, vector_for
+
+    save_tender_embedding(
+        session,
+        tender_id,
+        model=model,
+        dimensions=DIMENSIONS,
+        content_hash=content_hash(text_),
+        vector=vector_for(text_),
+    )
+
+
+def test_migration_creates_pgvector_table_and_hnsw_index(pg_engine: Engine) -> None:
+    from backend.domain.embeddings import DEFAULT_DIMENSIONS, DEFAULT_MODEL
+    from backend.domain.models import vector_index_name
+
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", POSTGRES_URL)
+    command.upgrade(cfg, "head")
+    with pg_engine.connect() as connection:
+        assert connection.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'"))
+        indexdef = connection.scalar(
+            text("SELECT indexdef FROM pg_indexes WHERE indexname = :name"),
+            {"name": vector_index_name(DEFAULT_MODEL, DEFAULT_DIMENSIONS)},
+        )
+    assert "hnsw" in indexdef and "vector_cosine_ops" in indexdef
+    assert f"vector({DEFAULT_DIMENSIONS})" in indexdef and DEFAULT_MODEL in indexdef
+    command.downgrade(cfg, "0002")
+    assert "tender_embeddings" not in inspect(pg_engine).get_table_names()
+    with pg_engine.connect() as connection:
+        assert (
+            connection.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")) is None
+        )
+    command.downgrade(cfg, "base")
+
+
+def test_vectors_round_trip_and_cosine_search(pg_session: Session) -> None:
+    from backend.domain.models import TenderEmbedding
+    from backend.domain.repository import search_tenders
+    from backend.tests.embedding_helpers import vector_for
+
+    soc = _add(pg_session, "soc", 2, title="Servizi SOC", description="Monitoraggio minacce")
+    privacy = _add(pg_session, "privacy", 4, title="Protezione dei dati personali")
+    cloud = _add(pg_session, "cloud", 5, title="Migrazione al cloud")
+    pending = _add(pg_session, "pending", 3, title="Centro SOC")
+    for tender in (soc, privacy, cloud):
+        _embed(pg_session, tender.id, tender.title)
+    _embed(pg_session, pending.id, "Centro SOC", model="altro-modello")
+    pg_session.commit()
+
+    stored = pg_session.query(TenderEmbedding).filter_by(tender_id=soc.id, model="fake-model").one()
+    assert stored.embedding == pytest.approx(vector_for("Servizi SOC"))
+
+    page = search_tenders(
+        pg_session,
+        query_vector=vector_for("cybersecurity"),
+        model="fake-model",
+        min_similarity=0.5,
+        q="cybersecurity",
+    )
+    # "Servizi SOC" ha lo stesso vettore finto di "cybersecurity": somiglianza 1, prima.
+    assert [row.tender.id for row in page.items] == [soc.id, privacy.id]
+    assert page.total == 2 and page.not_embedded == 1
+    assert page.items[0].similarity == pytest.approx(1.0, abs=1e-6)
+    assert 0.5 <= page.items[1].similarity < 1
+
+    hybrid = search_tenders(
+        pg_session,
+        query_vector=vector_for("SOC"),
+        model="fake-model",
+        mode="hybrid",
+        min_similarity=0.5,
+        q="SOC",
+    )
+    by_id = {row.tender.id: row for row in hybrid.items}
+    assert by_id[pending.id].match == "text" and by_id[pending.id].similarity is None
+    assert by_id[soc.id].match == "both"
+    assert hybrid.not_embedded == 0
+
+
+def test_model_index_is_used_by_cosine_ordering(pg_session: Session) -> None:
+    from backend.domain.models import vector_index_name
+    from backend.domain.repository import ensure_vector_index
+    from backend.tests.embedding_helpers import DIMENSIONS
+
+    tender = _add(pg_session, "a", title="Servizi SOC")
+    _embed(pg_session, tender.id, "Servizi SOC")
+    assert ensure_vector_index(pg_session, "fake-model", DIMENSIONS) is True
+    assert ensure_vector_index(pg_session, "fake-model", DIMENSIONS) is True  # idempotente
+    pg_session.commit()
+    pg_session.execute(text("SET enable_seqscan = off"))
+    plan = "\n".join(
+        pg_session.execute(
+            text(
+                f"EXPLAIN SELECT id FROM tender_embeddings "
+                f"WHERE model = 'fake-model' AND dimensions = {DIMENSIONS} "
+                f"ORDER BY embedding::vector({DIMENSIONS}) <=> '[1,0,0,0,0.1]' LIMIT 5"
+            )
+        ).scalars()
+    )
+    assert vector_index_name("fake-model", DIMENSIONS) in plan
+    pg_session.rollback()

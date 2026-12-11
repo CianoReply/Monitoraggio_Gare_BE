@@ -156,6 +156,25 @@ I tipi sono portabili tra PostgreSQL e SQLite (test): niente tipi specifici di u
 | `relevant_count` | integer | Gare con `is_relevant = true` |
 | `error_message` | text, null | Messaggio leggibile in caso di `failed` |
 
+### 4.6 `tender_embeddings` – vettori per la ricerca per significato (ADR-017)
+
+Un vettore per gara e per modello, calcolato da titolo e descrizione. La struttura prevede i documenti di gara divisi in parti (`source = document_chunk`, `document_id`, `chunk_index`), non ancora implementati.
+
+| Campo | Tipo proposto | Significato |
+|---|---|---|
+| `id` | integer, PK | Identificativo interno |
+| `tender_id` | integer, FK → `tenders.id` (cancellazione a cascata), indice | Gara di appartenenza |
+| `source` | enum `tender` (futuro: `document_chunk`) | Origine del testo trasformato in vettore |
+| `document_id` | integer, FK → `documents.id`, null | Documento di origine; sempre `null` per `source = tender` |
+| `chunk_index` | integer, predefinito 0 | Posizione della parte nel documento; 0 per `source = tender` |
+| `model` | string | Nome del modello del servizio di embedding (es. `qwen3-embedding:0.6b`) |
+| `dimensions` | integer | Numero di valori del vettore; deve coincidere con la lunghezza di `embedding` |
+| `content_hash` | string (64) | SHA-256 del testo inviato: se cambia (es. rettifica, ADR-014) il vettore si ricalcola |
+| `embedding` | PostgreSQL `vector` senza dimensione fissa (pgvector); SQLite JSON | Il vettore |
+| `created_at` | datetime con fuso | Momento del calcolo |
+
+Vincolo univoco su (`tender_id`, `source`, `chunk_index`, `model`). Indice HNSW con distanza del coseno, parziale per modello e con cast alla dimensione del modello (`(embedding::vector(1024)) vector_cosine_ops WHERE model = '<modello>'`): un nuovo modello richiede il suo indice. È l'unica eccezione alla regola dei tipi portabili: il tipo `vector` esiste solo su PostgreSQL e nei test SQLite il vettore è JSON.
+
 Indici previsti in T2.1: `publication_number` (univoco), `submission_deadline`, `relevance_score`, `publication_date`, `reports.tender_id` (univoco), `ingestion_runs.run_date`.
 
 ## 5. Domande aperte e decisioni

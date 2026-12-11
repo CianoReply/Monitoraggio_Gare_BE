@@ -1,4 +1,5 @@
-"""Job giornaliero di raccolta (T1.5): TED → parser → filtri e punteggio → salvataggio → documenti.
+"""Job giornaliero di raccolta (T1.5): TED → parser → filtri e punteggio → salvataggio → documenti
+→ vettori per la ricerca per significato (ADR-017, dopo la chiusura dell'esecuzione).
 
 `run_daily_ingestion(day)` elabora un giorno di pubblicazione TED e registra l'esecuzione in
 `ingestion_runs` (stato `running`, poi `success` o `failed` con i conteggi). `run_pending_days`
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.domain import repository
 from backend.domain.config import (
+    ConfigError,
     DocumentsConfig,
     FiltersConfig,
     ScoringConfig,
@@ -33,11 +35,13 @@ from backend.domain.config import (
 )
 from backend.domain.database import create_db_engine, create_session_factory
 from backend.domain.documents import process_tender_documents
+from backend.domain.embeddings import load_embedding_settings
 from backend.domain.filters import apply_filters
 from backend.domain.models import IngestionRun, RunStatus
 from backend.domain.schemas import TenderCreate
 from backend.domain.scoring import evaluate_tender
 from backend.ingestion.dedup import ChainLookupError, NoticeLookup, TedNoticeLookup, save_notice
+from backend.ingestion.embeddings import embed_after_ingestion
 from backend.ingestion.parser import parse_notices
 from backend.ingestion.ted_client import TedClient
 
@@ -66,6 +70,8 @@ class PipelineDeps:
     documents_config: DocumentsConfig | None = None
     process_documents: Callable[..., Any] = process_tender_documents
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    # Calcolo dei vettori dopo la raccolta (ADR-017); `None` = servizio da `EMBEDDING_*`.
+    embed_step: Callable[[sessionmaker[Session]], Any] | None = None
 
 
 @dataclass
@@ -154,7 +160,18 @@ def _resolve(deps: PipelineDeps) -> PipelineDeps:
         documents_config=deps.documents_config or load_documents_config(),
         process_documents=deps.process_documents,
         now=deps.now,
+        embed_step=deps.embed_step or default_embed_step,
     )
+
+
+def default_embed_step(session_factory: sessionmaker[Session]) -> Any:
+    """Vettori con il servizio di `EMBEDDING_*`; configurazione errata = passo saltato."""
+    try:
+        settings = load_embedding_settings()
+    except ConfigError as exc:
+        logger.error("Configurazione dei vettori non valida, passo saltato: %s", exc)
+        return None
+    return embed_after_ingestion(session_factory, settings)
 
 
 @contextmanager
@@ -341,7 +358,18 @@ def run_daily_ingestion(run_date: date, deps: PipelineDeps | None = None) -> Run
             summary.relevant_count,
             summary.skipped_count,
         )
+        _embed(resolved)
         return summary
+
+
+def _embed(deps: PipelineDeps) -> None:
+    """Vettori delle gare salvate (ADR-017): mai un errore per la raccolta, stato già salvato."""
+    if deps.embed_step is None or deps.session_factory is None:
+        return
+    try:
+        deps.embed_step(deps.session_factory)
+    except Exception:
+        logger.exception("Calcolo dei vettori non riuscito: sarà ripreso al prossimo giro")
 
 
 def run_pending_days(deps: PipelineDeps | None = None) -> list[RunSummary]:

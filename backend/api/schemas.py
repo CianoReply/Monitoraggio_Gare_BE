@@ -90,6 +90,9 @@ class Tender(BaseModel):
     report_status: ReportStatusFilter
     created_at: datetime
     updated_at: datetime
+    # Solo con `mode=semantic|hybrid` (ADR-017): assenti nella risposta negli altri casi.
+    similarity: float | None = Field(default=None, ge=-1, le=1)
+    match: Literal["semantic", "text", "both"] | None = None
 
 
 class TenderList(BaseModel):
@@ -97,6 +100,8 @@ class TenderList(BaseModel):
     total: int = Field(ge=0)
     page: int = Field(ge=1)
     page_size: int = Field(ge=1, le=100)
+    # Solo con `mode=semantic|hybrid` (ADR-017): gare filtrate ancora senza vettore.
+    not_embedded: int | None = Field(default=None, ge=0)
 
 
 class Document(BaseModel):

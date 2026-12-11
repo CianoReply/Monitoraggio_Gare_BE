@@ -34,9 +34,24 @@ def _env_example_keys() -> set[str]:
 
 
 def test_compose_has_db_and_api_services(compose: dict[str, Any]) -> None:
-    assert set(compose["services"]) == {"db", "api"}
-    assert compose["services"]["db"]["image"].startswith("postgres:")
+    assert set(compose["services"]) == {"db", "api", "embeddings"}
+    # PostgreSQL 16 con pgvector (ADR-017).
+    assert compose["services"]["db"]["image"].startswith("pgvector/pgvector:")
+    assert compose["services"]["db"]["image"].endswith("-pg16")
     assert compose["services"]["api"]["build"] == "."
+
+
+def test_embedding_service_is_optional_and_configured_only_by_environment(
+    compose: dict[str, Any],
+) -> None:
+    embeddings = compose["services"]["embeddings"]
+    assert embeddings["profiles"] == ["embeddings"]  # non parte con il solo `docker compose up`
+    assert embeddings["image"].startswith("ollama/ollama")
+    environment = compose["services"]["api"]["environment"]
+    for key in ("EMBEDDING_URL", "EMBEDDING_MODEL", "EMBEDDING_TIMEOUT", "EMBEDDING_API_KEY"):
+        assert key in environment
+        assert key in _env_example_keys()
+    assert environment["EMBEDDING_URL"] == "${EMBEDDING_URL:-}"  # spento salvo configurazione
 
 
 def test_api_waits_for_healthy_database(compose: dict[str, Any]) -> None:
@@ -75,7 +90,7 @@ def test_api_environment_points_to_compose_database(compose: dict[str, Any]) -> 
 
 
 def test_ports_are_published_on_localhost_only(compose: dict[str, Any]) -> None:
-    for name in ("db", "api"):
+    for name in ("db", "api", "embeddings"):
         assert all(p.startswith("127.0.0.1:") for p in compose["services"][name]["ports"]), name
 
 

@@ -63,7 +63,7 @@ def test_every_python_job_installs_dev_dependencies(ci: dict[str, Any]) -> None:
 def test_postgres_job_sets_test_postgres_url_for_its_service(ci: dict[str, Any]) -> None:
     job = ci["jobs"]["test-postgres"]
     service = job["services"]["postgres"]
-    assert service["image"].startswith("postgres:")
+    assert service["image"].startswith("pgvector/pgvector:")  # ADR-017
     assert "5432:5432" in service["ports"]
     url = job["env"]["TEST_POSTGRES_URL"]
     assert url.startswith("postgresql+psycopg://")
