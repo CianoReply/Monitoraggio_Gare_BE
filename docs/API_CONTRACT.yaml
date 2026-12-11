@@ -38,6 +38,27 @@ paths:
         Ordinamento predefinito (`sort=relevance`): punteggio decrescente, poi scadenza crescente
         (gare senza scadenza in fondo). Tutti i filtri sono in AND. Intervalli incoerenti
         (`deadline_from` > `deadline_to`, `min_value` > `max_value`) rispondono `422` `validation_error`.
+
+        Ricerca per significato (ADR-017), con `mode=semantic` o `mode=hybrid` e `q` obbligatorio:
+        - Ogni gara e la frase `q` sono trasformate in vettori da un modello di embedding; `similarity`
+          è la somiglianza del coseno tra i due vettori (da -1 a 1, più alto = più vicino).
+        - `semantic`: risultati = gare che soddisfano tutti i filtri **e** hanno
+          `similarity >= min_similarity`. `total` conta queste gare su tutte le pagine.
+        - `hybrid`: unione delle gare di `semantic` e di quelle che contengono `q` come in `mode=text`
+          (sempre con tutti i filtri). Il campo `match` dice perché la gara è presente
+          (`semantic`, `text`, `both`). Con `sort=similarity` l'ordine fonde i due ranghi con
+          Reciprocal Rank Fusion (k=60): rango per somiglianza e rango della ricerca testuale
+          (punteggio decrescente, poi scadenza).
+        - Gare senza vettore (non ancora calcolato, per esempio perché il servizio di embedding
+          non rispondeva durante la raccolta: è completato al giro successivo): non possono essere
+          ordinate per significato. In `semantic` sono escluse e contate in `not_embedded`; in
+          `hybrid` compaiono se contengono `q` come testo, con `similarity: null` e `match: text`,
+          e sono contate in `not_embedded` le altre.
+        - Ordinamento: `sort=similarity` è il predefinito in `semantic`/`hybrid` (somiglianza
+          decrescente, poi punteggio decrescente, scadenza crescente, id). Con `relevance`,
+          `deadline` o `published` l'insieme delle gare è lo stesso, ordinato come in `text`.
+        - Servizio di embedding non configurato o non raggiungibile: `503`
+          `semantic_search_unavailable`. `mode=text` non dipende dal servizio.
       parameters:
         - name: min_score
           in: query
@@ -71,8 +92,26 @@ paths:
           schema: {type: string, enum: [none, to_review, verified]}
         - name: q
           in: query
-          description: Ricerca testuale (senza distinzione tra maiuscole e minuscole) su titolo, descrizione, ente e numero di pubblicazione.
+          description: |
+            Con `mode=text`: ricerca testuale (senza distinzione tra maiuscole e minuscole) su titolo,
+            descrizione, ente e numero di pubblicazione. Con `mode=semantic` o `hybrid`: frase in
+            linguaggio naturale (obbligatoria, altrimenti `422`) da confrontare per significato con
+            titolo e descrizione delle gare.
           schema: {type: string, minLength: 1, maxLength: 200}
+        - name: mode
+          in: query
+          description: |
+            Parametro aggiuntivo (ADR-017). `text` = ricerca per parole come prima (predefinito);
+            `semantic` = ricerca per significato; `hybrid` = parole + significato. Vedi la descrizione
+            dell'operazione.
+          schema: {type: string, enum: [text, semantic, hybrid], default: text}
+        - name: min_similarity
+          in: query
+          description: |
+            Parametro aggiuntivo (ADR-017), solo con `mode=semantic` o `hybrid` (con `text` risponde
+            `422`). Somiglianza minima (inclusiva) per entrare nei risultati per significato. Se
+            assente si usa il valore configurato per il modello in uso.
+          schema: {type: number, minimum: -1, maximum: 1}
         - name: include_discarded
           in: query
           description: |
@@ -84,8 +123,10 @@ paths:
           description: |
             `relevance` = punteggio decrescente poi scadenza crescente; `deadline` = scadenza crescente;
             `published` = data di pubblicazione decrescente. Con `deadline` le gare senza scadenza
-            sono in fondo.
-          schema: {type: string, enum: [relevance, deadline, published], default: relevance}
+            sono in fondo. `similarity` (ADR-017) = somiglianza decrescente, ammesso solo con
+            `mode=semantic` o `hybrid` (con `text` risponde `422`). Predefinito: `relevance` con
+            `mode=text`, `similarity` con `semantic` e `hybrid`.
+          schema: {type: string, enum: [relevance, deadline, published, similarity]}
         - name: page
           in: query
           description: Numero di pagina (da 1). Una pagina oltre l'ultima risponde `200` con `items` vuoto e `total` corretto.
@@ -126,6 +167,7 @@ paths:
                 page: 1
                 page_size: 20
         "422": {$ref: '#/components/responses/ValidationError'}
+        "503": {$ref: '#/components/responses/SemanticSearchUnavailable'}
 
   /tenders/{id}:
     get:
@@ -510,6 +552,14 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
           example: {error: validation_error, message: "page_size: deve essere minore o uguale a 100."}
+    SemanticSearchUnavailable:
+      description: |
+        Ricerca per significato non disponibile (codice `semantic_search_unavailable`): servizio di
+        embedding non configurato, non raggiungibile o con risposta non valida (ADR-017).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: semantic_search_unavailable, message: "La ricerca per significato non è disponibile; riprova più tardi o usa mode=text."}
   schemas:
     Error:
       type: object
@@ -571,6 +621,20 @@ components:
             del report della gara; `none` se la gara non ha un report.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+        similarity:
+          type: [number, "null"]
+          minimum: -1
+          maximum: 1
+          description: |
+            Campo aggiuntivo (ADR-017), presente solo in `GET /tenders` con `mode=semantic` o `hybrid`:
+            somiglianza del coseno tra la gara e `q`; `null` se la gara non ha ancora il vettore
+            (solo in `hybrid`, con `match: text`).
+        match:
+          type: string
+          enum: [semantic, text, both]
+          description: |
+            Campo aggiuntivo (ADR-017), presente solo in `GET /tenders` con `mode=semantic` o `hybrid`:
+            perché la gara è nei risultati (somiglianza sopra soglia, testo di `q`, o entrambi).
     TenderList:
       type: object
       required: [items, total, page, page_size]
@@ -581,6 +645,13 @@ components:
         total: {type: integer, minimum: 0, description: Gare che soddisfano i filtri (tutte le pagine).}
         page: {type: integer, minimum: 1}
         page_size: {type: integer, minimum: 1, maximum: 100}
+        not_embedded:
+          type: integer
+          minimum: 0
+          description: |
+            Campo aggiuntivo (ADR-017), presente solo con `mode=semantic` o `hybrid`: gare che
+            soddisfano i filtri ma non hanno ancora il vettore e quindi non sono nei risultati per
+            significato. Saranno completate alla prossima raccolta o con il comando di ricalcolo.
     Document:
       type: object
       required: [id, tender_id, name, url, status, local_path, downloaded_at]

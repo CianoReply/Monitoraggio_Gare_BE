@@ -445,3 +445,50 @@ Se uno di questi task ritarda, ritardano anche gli altri:
 - Obiettivo: confrontare 5 report con l'analisi manuale del team di Giuseppe e correggere la Skill sugli errori ricorrenti.
 - Finito quando:
   - [ ] i campi critici sono corretti in almeno il 90% dei casi del campione, oppure le cause degli errori sono documentate e corrette nella Skill
+
+---
+
+## Ricerca per significato – Fase 6 (ADR-017)
+
+Branch unico `feat/ricerca-semantica` (contratto approvato nel primo commit, poi il codice). Modello `qwen3-embedding:0.6b` su Ollama, alternativa `bge-m3`.
+
+### T6.1 – Vettori nel dominio
+- Responsabile: DEV-2
+- Stato: [~] in corso
+- Dipende da: contratto e ADR-017 approvati
+- Branch: feat/ricerca-semantica
+- Obiettivo: tabella `tender_embeddings` (migrazione 0003 con pgvector e indice HNSW coseno), client HTTP di embedding configurabile, ricerca per significato e ibrida nel repository con gli stessi filtri di `list_tenders`.
+- Finito quando:
+  - [ ] migrazione su e giù funzionanti su SQLite e PostgreSQL
+  - [ ] ricerca con embedding finto su SQLite e query vettoriale vera con marker `postgres`
+  - [ ] modello e dimensione salvati con ogni vettore; testi accorciati; log senza contenuti
+
+### T6.2 – Vettori nella pipeline giornaliera
+- Responsabile: DEV-1
+- Stato: [~] in corso
+- Dipende da: T6.1
+- Branch: feat/ricerca-semantica
+- Obiettivo: calcolo dei vettori dopo il salvataggio; con il servizio giù la raccolta non fallisce e le gare si completano al giro dopo; comando per il pregresso e per il cambio di modello.
+- Finito quando:
+  - [ ] test con servizio di embedding finto, lento e non raggiungibile
+  - [ ] comando `python -m backend.ingestion.embeddings` documentato
+
+### T6.3 – `mode` su `GET /tenders`
+- Responsabile: DEV-3
+- Stato: [~] in corso
+- Dipende da: T6.1, contratto approvato
+- Branch: feat/ricerca-semantica
+- Obiettivo: `mode=text|semantic|hybrid`, `min_similarity`, `sort=similarity`, `similarity`/`match`/`not_embedded`, `503` se il servizio non è disponibile.
+- Finito quando:
+  - [ ] test API e di parità con il contratto verdi
+  - [ ] `/security-review` eseguita
+
+### T6.4 – Ambiente e documentazione
+- Responsabile: DEV-3
+- Stato: [~] in corso
+- Dipende da: T6.1
+- Branch: feat/ricerca-semantica
+- Obiettivo: immagine `pgvector/pgvector` in compose e CI, servizio Ollama facoltativo, README con l'avvio del servizio di embedding, `.env.example`.
+- Finito quando:
+  - [ ] prova su gare reali ("cybersecurity" contro gare che parlano di "SOC") documentata e soglia `min_similarity` tarata
+
