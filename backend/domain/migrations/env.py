@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import Connection, create_engine, pool
 
 from backend.domain.database import get_database_url
-from backend.domain.models import Base
+from backend.domain.models import Base, include_object
 
 config = context.config
 target_metadata = Base.metadata
@@ -15,13 +15,23 @@ def _url() -> str:
 
 
 def _run(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        include_object=include_object,
+    )
     with context.begin_transaction():
         context.run_migrations()
 
 
 def run_migrations_offline() -> None:
-    context.configure(url=_url(), target_metadata=target_metadata, literal_binds=True)
+    context.configure(
+        url=_url(),
+        target_metadata=target_metadata,
+        literal_binds=True,
+        include_object=include_object,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

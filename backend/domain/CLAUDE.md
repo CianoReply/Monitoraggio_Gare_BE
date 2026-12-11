@@ -22,5 +22,7 @@ T2.1 schema e migrazioni · T2.2 filtri · T2.3 punteggio · T2.4 documenti · T
 - Migrazioni: `alembic -c backend/domain/alembic.ini upgrade head`; dati fittizi: `python -m backend.domain.seed`.
 - Per i test usa il subagent `test-writer`; i test non usano la rete (SQLite; PostgreSQL solo con `TEST_POSTGRES_URL`).
 
+- Ricerca per significato (ADR-017): `embeddings.py` (client HTTP da `EMBEDDING_*`), `tender_embeddings` (pgvector, JSON su SQLite), `repository.search_tenders`; dettagli in [NOTES.md](NOTES.md).
+
 ## Da completare
 - Taratura del punteggio con Giuseppe (T2.3, IN ATTESA UMANA); test PostgreSQL mai eseguiti (DA VERIFICARE).

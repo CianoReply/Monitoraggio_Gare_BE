@@ -69,3 +69,26 @@ request_timeout_seconds = 30
 total_timeout_seconds = 300
 # Massimo numero di reindirizzamenti seguiti per un link (ogni salto e' ricontrollato).
 max_redirects = 5
+
+[embeddings]
+# Ricerca per significato (ADR-017). Il servizio (indirizzo, modello, dimensione, timeout) si
+# configura con le variabili d'ambiente EMBEDDING_*; qui stanno testi, lotti e soglie.
+# Lunghezza massima, in caratteri, del testo inviato al servizio (titolo + descrizione, o query).
+max_chars = 2000
+# Testi inviati al servizio in una sola richiesta durante il calcolo dei vettori.
+batch_size = 16
+# Soglia predefinita di somiglianza se il modello non ne ha una propria.
+default_min_similarity = 0.5
+
+# Impostazioni per modello: il nome e' quello di EMBEDDING_MODEL.
+# query_instruction: istruzione in inglese aggiunta SOLO alle query ("Instruct: ...\nQuery:...");
+# i testi delle gare si inviano senza istruzione. Vuota = nessuna istruzione.
+# min_similarity: soglia predefinita dei risultati per significato. DA VERIFICARE: valori di
+# partenza, da tarare con la prova su gare reali (es. "cybersecurity" contro gare sui SOC).
+[embeddings.models."qwen3-embedding:0.6b"]
+query_instruction = "Given a search query about Italian public IT procurement, retrieve tender notices whose title and description match its meaning"
+min_similarity = 0.5
+
+[embeddings.models."bge-m3"]
+query_instruction = ""
+min_similarity = 0.5
