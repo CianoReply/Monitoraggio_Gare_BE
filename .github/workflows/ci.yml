@@ -59,7 +59,8 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        # PostgreSQL 16 con pgvector (ADR-017), come nel docker-compose.
+        image: pgvector/pgvector:0.8.7-pg16
         env:
           POSTGRES_USER: radar
           POSTGRES_PASSWORD: radar_test

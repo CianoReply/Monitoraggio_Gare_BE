@@ -1,10 +1,14 @@
 # Ambiente locale di Radar Gare IT (T0.7): `docker compose up` avvia PostgreSQL e l'API.
+# Ricerca per significato (ADR-017): `docker compose --profile embeddings up` avvia anche Ollama;
+# poi `docker compose exec embeddings ollama pull qwen3-embedding:0.6b` e, in .env,
+# EMBEDDING_URL=http://embeddings:11434/v1 (vedi README).
 # Le variabili si leggono dal file locale .env (non versionato, vedi .env.example); se manca,
 # valgono i valori predefiniti di sviluppo scritti qui sotto.
 # DA VERIFICARE: non provato (Docker non installato sulla macchina di sviluppo).
 services:
   db:
-    image: postgres:16
+    # PostgreSQL 16 con l'estensione pgvector (ADR-017); stesso formato dei dati di postgres:16.
+    image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-radar}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radar_dev}
@@ -36,6 +40,12 @@ services:
       # Scheduler del job giornaliero nel processo dell'API (un solo worker, vedi il comando).
       ENABLE_SCHEDULER: "true"
       INGESTION_SCHEDULE: ${INGESTION_SCHEDULE:-}
+      # Servizio di embedding (ADR-017): vuoto = ricerca per significato spenta.
+      EMBEDDING_URL: ${EMBEDDING_URL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-}
+      EMBEDDING_TIMEOUT: ${EMBEDDING_TIMEOUT:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
     volumes:
       - documents:/data/documents
     ports:
@@ -51,6 +61,18 @@ services:
       retries: 5
       start_period: 20s
 
+  embeddings:
+    # Servizio di embedding locale (Ollama), facoltativo: parte solo con `--profile embeddings`.
+    # DA VERIFICARE: versione dell'immagine da fissare dopo la prova su gare reali.
+    image: ollama/ollama
+    profiles: ["embeddings"]
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      # Solo dal proprio computer.
+      - "127.0.0.1:${EMBEDDING_PORT:-11434}:11434"
+
 volumes:
   db_data:
   documents:
+  ollama_models:

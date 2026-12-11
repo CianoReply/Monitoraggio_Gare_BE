@@ -8,7 +8,8 @@ e ambito IT (CPV 72\*, 48\*, 302\*, 324\*, 642\*), le filtra, assegna un puntegg
 con regole deterministiche e le espone via API REST a un frontend usato dal management.
 
 Il progetto mostra anche come un team di 3 persone costruisce un prodotto complesso con Claude Code:
-`CLAUDE.md`, subagent, slash command, hook, worktree, Skill, Plan mode. Il backend **non contiene agenti LLM**.
+`CLAUDE.md`, subagent, slash command, hook, worktree, Skill, Plan mode. Il backend **non contiene agenti LLM**
+(la ricerca per significato usa un modello di embedding, che non genera testo: [ADR-017](docs/DECISIONS.md)).
 
 ## Stato
 
@@ -16,7 +17,7 @@ Fase 0 – Fondamenta, in corso. Stato aggiornato di ogni task in [docs/TASKS.md
 
 ## Stack
 
-Python 3.12 · FastAPI · PostgreSQL (SQLite nei test) · SQLAlchemy 2 · Alembic · APScheduler · httpx · pytest · ruff · Docker Compose
+Python 3.12 · FastAPI · PostgreSQL con pgvector (SQLite nei test) · SQLAlchemy 2 · Alembic · APScheduler · httpx · pytest · ruff · Docker Compose
 
 ## Avvio rapido
 
@@ -31,6 +32,34 @@ claude                      # poi: /my-tasks DEV-n
 ```
 
 L'avvio con Docker (`docker compose up`) arriverà con il task T0.7. Guida completa: [docs/ONBOARDING.md](docs/ONBOARDING.md).
+
+## Ricerca per significato (servizio di embedding)
+
+`GET /tenders?q=...&mode=semantic` trova le gare vicine per significato (es. "cybersecurity" trova
+le gare sui SOC), con gli stessi filtri e la stessa paginazione; `mode=hybrid` unisce parole e
+significato. Decisione e limiti: [ADR-017](docs/DECISIONS.md). Serve un servizio di embedding con
+protocollo OpenAI-compatibile; il predefinito è **Qwen3-Embedding 0.6B su Ollama** (alternativa
+`bge-m3`). Senza servizio la ricerca per parole funziona e `mode=semantic` risponde `503`.
+
+1. Avvia Ollama, sul PC ([ollama.com](https://ollama.com), poi `ollama pull qwen3-embedding:0.6b`)
+   oppure con Docker:
+   ```bash
+   docker compose --profile embeddings up -d
+   docker compose exec embeddings ollama pull qwen3-embedding:0.6b
+   ```
+2. In `.env` imposta `EMBEDDING_URL`: `http://localhost:11434/v1` (Ollama sul PC, API fuori da
+   Docker) oppure `http://embeddings:11434/v1` (tutto nel compose). Altre variabili in `.env.example`.
+3. Calcola i vettori delle gare già presenti (il job giornaliero poi calcola quelli nuovi e
+   riprende quelli mancanti se il servizio non rispondeva):
+   ```bash
+   python -m backend.ingestion.embeddings          # nel compose: docker compose exec api python -m ...
+   ```
+4. Prova: `curl "http://localhost:8000/tenders?q=cybersecurity&mode=semantic"`.
+
+Cambio di modello: imposta `EMBEDDING_MODEL` (e `EMBEDDING_DIMENSIONS` se diversa da 1024), poi
+`python -m backend.ingestion.embeddings --delete-other-models` (crea l'indice del modello e
+ricalcola tutti i vettori). Soglia e istruzione delle query per modello: `backend/domain/config.toml`,
+sezione `[embeddings]`. Un servizio a pagamento si usa allo stesso modo, con `EMBEDDING_API_KEY`.
 
 ## Struttura
 
