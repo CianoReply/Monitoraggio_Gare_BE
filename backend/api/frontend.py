@@ -280,13 +280,16 @@ def list_frontend_tenders(
     published: Annotated[Literal["today"] | None, Query()] = None,
     watch: Annotated[Literal["active"] | None, Query()] = None,
     decided: Annotated[Literal["true"] | None, Query()] = None,
+    open: Annotated[Literal["true"] | None, Query()] = None,
 ) -> list[FeTender]:
-    if sum(v is not None for v in (published, watch, decided)) != 1:
+    if sum(v is not None for v in (published, watch, decided, open)) != 1:
         raise ApiError(
             422,
             "validation_error",
-            "Indicare uno solo tra published=today, watch=active e decided=true.",
+            "Indicare uno solo tra published=today, watch=active, decided=true e open=true.",
         )
+    if open is not None:
+        return to_fe_list(workflow.list_open(session, now))
     if published is not None:
         return to_fe_list(workflow.list_published_on(session, digest_day(session, now)))
     if watch is not None:

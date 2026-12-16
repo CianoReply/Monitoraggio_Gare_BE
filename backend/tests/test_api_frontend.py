@@ -119,8 +119,29 @@ def test_published_today_is_the_last_processed_day(client: TestClient, engine: E
     assert scores == sorted(scores, reverse=True)
 
 
+def test_open_lists_tenders_not_expired_nor_discarded(client: TestClient, engine: Engine) -> None:
+    with session_of(engine) as s:
+        expired = s.scalars(select(Tender).where(Tender.discard_reason.is_(None))).first()
+        expired.submission_deadline = FIXED_NOW - timedelta(hours=1)
+        s.commit()
+        expected = {
+            t.publication_number
+            for t in s.scalars(select(Tender).where(Tender.discard_reason.is_(None)))
+            if t.id != expired.id
+        }
+        expired_number = expired.publication_number
+    items = client.get("/api/tenders", params={"open": "true"}).json()
+    numbers = {i["publication_number"] for i in items}
+    assert expired_number not in numbers
+    assert expected and numbers == expected
+    assert all(set(i) == TENDER_KEYS for i in items)
+    scores = [i["relevance_score"] for i in items]
+    assert scores == sorted(scores, reverse=True)
+
+
 @pytest.mark.parametrize(
-    "params", [{}, {"published": "ieri"}, {"published": "today", "decided": "true"}]
+    "params",
+    [{}, {"published": "ieri"}, {"published": "today", "decided": "true"}, {"open": "false"}],
 )
 def test_list_requires_exactly_one_valid_filter(client: TestClient, params: dict) -> None:
     response = client.get("/api/tenders", params=params)

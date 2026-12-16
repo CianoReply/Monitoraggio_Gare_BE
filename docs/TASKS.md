@@ -521,3 +521,14 @@ Branch unico `feat/ricerca-semantica` (contratto approvato nel primo commit, poi
   - [ ] tasto "Scarica allegati" nel frontend (repository Monitoraggio_Gare_FE)
   - [ ] strumento dell'agente che chiama l'endpoint (repository Monitoraggio_Gare_Agent)
 
+## Frontend – Fase 8
+
+### T8.1 – Elenco delle gare aperte per il tab "Tutte"
+- Responsabile: DEV-3 (api), con `workflow.list_open` nel dominio (DEV-2)
+- Stato: [~] in corso (PR aperta)
+- Branch: feat/elenco-gare-aperte
+- Obiettivo: il tab "Oggi" del frontend diventa "Tutte" e mostra tutte le gare non scadute presenti nel database.
+- Finito quando:
+  - [x] `GET /api/tenders?open=true`: gare non scartate con scadenza non passata o senza scadenza, dalla più pertinente
+  - [x] test del dominio e dell'endpoint
+  - [ ] tab "Tutte" nel frontend (repository Monitoraggio_Gare_FE)

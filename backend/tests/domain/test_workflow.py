@@ -101,6 +101,19 @@ def test_list_published_on_excludes_discarded_and_orders_by_score(session: Sessi
     assert numbers == ["2-2026", "1-2026"]
 
 
+def test_list_open_excludes_expired_and_discarded(session: Session) -> None:
+    add(session, "1-2026", submission_deadline=deadline(5), score=3)
+    add(session, "2-2026", submission_deadline=deadline(9), score=5)
+    add(session, "3-2026", submission_deadline=deadline(2), score=5)
+    add(session, "4-2026", submission_deadline=None, score=5)
+    add(session, "5-2026", submission_deadline=deadline(-1), score=5)
+    add(session, "6-2026", submission_deadline=deadline(3), discarded=True)
+    add(session, "7-2026", submission_deadline=NOW - timedelta(minutes=1), score=4)
+    add(session, "8-2026", submission_deadline=NOW + timedelta(minutes=1), score=4)
+    numbers = [t.publication_number for t in workflow.list_open(session, NOW)]
+    assert numbers == ["3-2026", "2-2026", "4-2026", "8-2026", "1-2026"]
+
+
 def test_list_active_watch(session: Session) -> None:
     soon = add(session, "1-2026", submission_deadline=deadline(2))
     later = add(session, "2-2026", submission_deadline=deadline(9))

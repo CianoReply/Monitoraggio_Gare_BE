@@ -92,6 +92,27 @@ def list_published_on(session: Session, day: date) -> Sequence[Tender]:
     return session.scalars(query).all()
 
 
+def list_open(session: Session, now: datetime) -> Sequence[Tender]:
+    """Gare non scartate con scadenza non passata (o senza scadenza), dalla più pertinente."""
+    query = (
+        select(Tender)
+        .where(
+            Tender.discard_reason.is_(None),
+            or_(
+                Tender.submission_deadline.is_(None),
+                Tender.submission_deadline >= as_utc(now),
+            ),
+        )
+        .order_by(
+            Tender.relevance_score.desc(),
+            Tender.submission_deadline.is_(None),
+            Tender.submission_deadline.asc(),
+            Tender.id.asc(),
+        )
+    )
+    return session.scalars(query).all()
+
+
 def list_active_watch(session: Session, today: date) -> Sequence[Tender]:
     """Gare in osservazione attiva, dalla scadenza più vicina (senza scadenza in fondo)."""
     query = (

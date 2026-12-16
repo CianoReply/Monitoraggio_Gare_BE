@@ -39,7 +39,7 @@ Configura il log JSON; all'avvio chiude `failed` le esecuzioni rimaste `running`
 - Con `with TestClient(app)` si prova il ciclo di vita; i test normali non lo avviano.
 
 ## API per il frontend (`/api`, ADR-016)
-- `backend/api/frontend.py` implementa il §6 di `Monitoraggio_Gare_FE/HANDOFF.md`: `GET /api/monitoring/status`, `GET /api/tenders?published=today|watch=active|decided=true`, `GET /api/tenders/{id}`, `GET /api/search?q=`, `PUT /api/tenders/{id}/watch`, `POST /api/tenders/{id}/decision`, `PATCH /api/tenders/{id}/report/fields/{fieldId}`.
+- `backend/api/frontend.py` implementa il §6 di `Monitoraggio_Gare_FE/HANDOFF.md`: `GET /api/monitoring/status`, `GET /api/tenders?published=today|watch=active|decided=true|open=true`, `GET /api/tenders/{id}`, `GET /api/search?q=`, `PUT /api/tenders/{id}/watch`, `POST /api/tenders/{id}/decision`, `PATCH /api/tenders/{id}/report/fields/{fieldId}`. `open=true` (T8.1) restituisce tutte le gare non scartate con scadenza non passata, per il tab "Tutte".
 - Fuori da `/docs` e da `docs/API_CONTRACT.yaml` (il test di parità resta valido). Logica nel dominio (`workflow.py`, `reports.review_field`).
 - Utente: intestazione `X-User-Name` (il frontend la invia), altrimenti `FRONTEND_DEFAULT_USER`. Test in `backend/tests/test_api_frontend.py`.
 

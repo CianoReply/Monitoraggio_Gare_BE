@@ -95,7 +95,7 @@ T2.1 schema e migrazioni · T2.2 filtri · T2.3 punteggio · T2.4 documenti · T
 - Punto aperto per l'utente: dopo una rettifica la riverifica del report è parziale (`reset_report_to_review` lascia i campi `verified`).
 
 ## Osservazione e decisioni (ADR-016)
-- `workflow.set_watch`, `set_decision`, `list_published_on`, `list_active_watch`, `list_decided`, `search`; solo `flush`.
+- `workflow.set_watch`, `set_decision`, `list_published_on`, `list_open`, `list_active_watch`, `list_decided`, `search`; solo `flush`.
 - Migrazione 0002: colonne `watch_status`, `watched_at`, `decision_*` in `tenders`, `group` in `report_fields` (critico = `requirements`).
 
 ## Ricerca per significato (ADR-017, T6.1)
