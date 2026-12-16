@@ -242,7 +242,10 @@ def _process_notice(
         summary.relevant_count += 1
         try:
             with session.begin_nested():
-                deps.process_documents(session, outcome.tender, config=deps.documents_config)
+                # solo registrazione dei link: gli allegati si scaricano su richiesta (T7.2)
+                deps.process_documents(
+                    session, outcome.tender, config=deps.documents_config, download=False
+                )
             session.commit()
         except Exception:
             session.rollback()

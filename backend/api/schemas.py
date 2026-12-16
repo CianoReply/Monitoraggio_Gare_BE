@@ -118,6 +118,16 @@ class DocumentList(BaseModel):
     items: list[Document]
 
 
+class DocumentsDownload(BaseModel):
+    """Esito di `POST /tenders/{id}/documents/download` (T7.2): sempre con un messaggio chiaro."""
+
+    tender_id: int
+    outcome: Literal["downloaded", "partial", "not_available", "retry_later", "not_relevant"]
+    message: str
+    downloaded_count: int = Field(ge=0)
+    items: list[Document]
+
+
 class ReportField(BaseModel):
     id: int
     report_id: int

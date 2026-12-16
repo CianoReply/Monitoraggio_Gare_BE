@@ -165,7 +165,12 @@ def test_documents_fall_back_to_the_notice_link(client: TestClient, engine: Engi
         tender = next(t for t in s.scalars(select(Tender)) if not t.documents and t.documents_url)
     docs = client.get(f"/api/tenders/{tender.id}").json()["documents"]
     assert docs == [
-        {"name": "Documenti di gara", "status": "unavailable", "url": tender.documents_url}
+        {
+            "name": "Documenti di gara",
+            "status": "unavailable",
+            "url": tender.documents_url,
+            "file_url": None,
+        }
     ]
 
 

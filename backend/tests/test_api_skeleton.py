@@ -185,7 +185,7 @@ def test_openapi_docs_match_contract(spec: dict) -> None:
 
         # Risposte di successo.
         for code, contract_resp in contract_op["responses"].items():
-            if code.startswith("2"):
+            if code.startswith("2") and "application/json" in contract_resp.get("content", {}):
                 assert _body_schema(generated, generated_op["responses"][code]) == _body_schema(
                     spec, contract_resp
                 ), (key, code)

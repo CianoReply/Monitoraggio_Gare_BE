@@ -32,6 +32,7 @@ import re
 import socket
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
@@ -376,11 +377,15 @@ def process_tender_documents(
     documents_dir: Path | None = None,
     resolver: Resolver | None = None,
     clock: Callable[[], float] = time.monotonic,
+    download: bool = True,
 ) -> list[Document]:
-    """Registra (ed eventualmente scarica) i documenti di una gara salvata; usata dal job (T1.5).
+    """Registra (ed eventualmente scarica) i documenti di una gara salvata.
 
     - Gara non rilevante (`is_relevant` falso): non fa nulla e restituisce `[]`.
     - Rilevante: garantisce almeno una riga in `documents` per il link `documents_url`.
+    - `download=False` (job giornaliero, T7.2): registra solo il link, senza scaricare né leggere
+      pagine; un link diretto a un file resta `pending`, da scaricare su richiesta
+      (`download_tender_documents`).
     - Link diretto a un file: lo scarica (max `max_file_mb`) in
       `<DOCUMENTS_DIR>/<publication_number>/<id>_<nome>`. Un file già `downloaded` (e presente su
       disco) o `not_accessible` (errore permanente) non si riprova; un `pending` (errore
@@ -393,7 +398,37 @@ def process_tender_documents(
     """
     if not tender.is_relevant:
         return []
-    config = config or load_documents_config()
+    _sync_documents(
+        session,
+        tender,
+        client,
+        config or load_documents_config(),
+        documents_dir,
+        resolver,
+        clock,
+        download=download,
+    )
+    return list(tender.documents)
+
+
+@dataclass(frozen=True)
+class _SyncInfo:
+    kind: LinkKind
+    url: str | None
+    page_error: DocumentDownloadError | None = None
+
+
+def _sync_documents(
+    session: Session,
+    tender: Tender,
+    client: httpx.Client | None,
+    config: DocumentsConfig,
+    documents_dir: Path | None,
+    resolver: Resolver | None,
+    clock: Callable[[], float],
+    *,
+    download: bool,
+) -> _SyncInfo:
     url = (tender.documents_url or "").strip() or None
     kind = classify_link(url, config)
     if kind is LinkKind.MISSING:
@@ -407,18 +442,154 @@ def process_tender_documents(
             LinkKind.PLATFORM: PLATFORM_DOCUMENT_NAME,
             LinkKind.DIRECT_FILE: document_name_from_url(url or ""),
         }[kind]
-        document = Document(tender=tender, name=name, url=url, status=DocumentStatus.NOT_ACCESSIBLE)
+        status = DocumentStatus.NOT_ACCESSIBLE
+        if kind is LinkKind.DIRECT_FILE and not download:
+            status = DocumentStatus.PENDING  # da scaricare su richiesta
+        document = Document(tender=tender, name=name, url=url, status=status)
         session.add(document)
     session.flush()  # serve l'id del documento per il nome del file
 
-    if kind is LinkKind.DIRECT_FILE and url and _needs_download(document, is_new=is_new):
+    page_error: DocumentDownloadError | None = None
+    if not download:
+        pass
+    elif kind is LinkKind.DIRECT_FILE and url and _needs_download(document, is_new=is_new):
         _download_into(document, tender, url, client, config, documents_dir, resolver, clock)
     elif kind is LinkKind.PLATFORM and is_digitalpa_tender_url(url):
-        _process_digitalpa(
+        page_error = _process_digitalpa(
             session, tender, url or "", client, config, documents_dir, resolver, clock
         )
     session.flush()
-    return list(tender.documents)
+    return _SyncInfo(kind=kind, url=url, page_error=page_error)
+
+
+# --- Download su richiesta (T7.2): tasto "Scarica allegati" e agente ---
+
+
+class DownloadOutcome(StrEnum):
+    """Esito di una richiesta di download degli allegati di una gara."""
+
+    DOWNLOADED = "downloaded"  # tutti gli allegati trovati sono su disco
+    PARTIAL = "partial"  # alcuni sì, altri no
+    NOT_AVAILABLE = "not_available"  # la gara non consente il download automatico
+    RETRY_LATER = "retry_later"  # errore temporaneo del sito: riprovare più tardi
+    NOT_RELEVANT = "not_relevant"  # gara non pertinente: download non previsto
+
+
+@dataclass(frozen=True)
+class DocumentsDownloadResult:
+    """Esito, messaggio in italiano (per utente o agente) e documenti della gara."""
+
+    outcome: DownloadOutcome
+    message: str
+    documents: list[Document]
+    downloaded_count: int
+
+
+def _host(url: str | None) -> str:
+    try:
+        return (urlparse(url or "").hostname or "").lower() or "sconosciuto"
+    except ValueError:
+        return "sconosciuto"
+
+
+def _not_available_message(tender: Tender, info: _SyncInfo) -> str:
+    intro = f"Il bando di gara selezionato ({tender.publication_number}) non consente il download"
+    if info.kind is LinkKind.MISSING:
+        return (
+            f"{intro} degli allegati: l'avviso non indica dove sono pubblicati. "
+            f"Consulta l'avviso su TED: {tender.ted_url}"
+        )
+    host = _host(info.url)
+    if info.kind is LinkKind.DIRECT_FILE:
+        return (
+            f"{intro} degli allegati: il file indicato nell'avviso su {host} non è scaricabile. "
+            f"Link indicato nell'avviso: {info.url}"
+        )
+    if is_digitalpa_tender_url(info.url):
+        return (
+            f"{intro} automatico degli allegati: la pagina della gara su {host} non elenca "
+            f"documenti scaricabili. Puoi consultarla qui: {info.url}"
+        )
+    return (
+        f"{intro} automatico degli allegati: sono pubblicati sulla piattaforma {host}, che non "
+        f"ne permette lo scaricamento automatico (accesso dal sito della piattaforma). "
+        f"Puoi consultarli qui: {info.url}"
+    )
+
+
+def download_tender_documents(
+    session: Session,
+    tender: Tender,
+    client: httpx.Client | None = None,
+    *,
+    config: DocumentsConfig | None = None,
+    documents_dir: Path | None = None,
+    resolver: Resolver | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> DocumentsDownloadResult:
+    """Scarica su richiesta gli allegati di una gara (tasto del frontend o agente), T7.2.
+
+    Stesse regole e protezioni di `process_tender_documents` con `download=True`; i file già su
+    disco non si riscaricano. Restituisce sempre un esito con un messaggio chiaro, anche quando
+    la gara non consente il download (piattaforma non supportata, nessun link). Fa solo `flush`.
+    """
+    if not tender.is_relevant:
+        return DocumentsDownloadResult(
+            DownloadOutcome.NOT_RELEVANT,
+            f"Il bando di gara selezionato ({tender.publication_number}) non è tra le gare "
+            "pertinenti: il download degli allegati è previsto solo per le gare pertinenti.",
+            [],
+            0,
+        )
+    info = _sync_documents(
+        session,
+        tender,
+        client,
+        config or load_documents_config(),
+        documents_dir,
+        resolver,
+        clock,
+        download=True,
+    )
+    documents = sorted(tender.documents, key=lambda d: d.id)
+    files = [
+        d for d in documents if d.name not in (PLATFORM_DOCUMENT_NAME, MISSING_LINK_DOCUMENT_NAME)
+    ]
+    done = [d for d in files if d.status is DocumentStatus.DOWNLOADED]
+    pending = [d for d in files if d.status is DocumentStatus.PENDING]
+    number = tender.publication_number
+    if done and len(done) == len(files):
+        outcome = DownloadOutcome.DOWNLOADED
+        message = f"Scaricati {len(done)} allegati del bando di gara {number}."
+    elif done:
+        outcome = DownloadOutcome.PARTIAL
+        message = (
+            f"Scaricati {len(done)} allegati su {len(files)} del bando di gara {number}; "
+            f"{len(files) - len(done)} non sono stati scaricati"
+            + (": riprova più tardi per quelli mancanti." if pending else ".")
+        )
+    elif pending or (info.page_error is not None and info.page_error.temporary):
+        outcome = DownloadOutcome.RETRY_LATER
+        message = (
+            f"Il sito che pubblica gli allegati del bando di gara {number} ({_host(info.url)}) "
+            "non risponde in questo momento: riprova più tardi."
+        )
+    else:
+        outcome = DownloadOutcome.NOT_AVAILABLE
+        message = _not_available_message(tender, info)
+    return DocumentsDownloadResult(outcome, message, documents, len(done))
+
+
+def document_file(document: Document, root: Path | None = None) -> Path | None:
+    """File su disco di un documento scaricato, solo se esiste ed è dentro la cartella dei
+    documenti (`DOCUMENTS_DIR`); altrimenti `None`."""
+    if document.status is not DocumentStatus.DOWNLOADED or not document.local_path:
+        return None
+    path = Path(document.local_path).resolve()
+    base = (root or get_documents_dir()).resolve()
+    if not path.is_relative_to(base) or not path.is_file():
+        return None
+    return path
 
 
 # --- Piattaforme con documenti pubblici (T7.1) ---
@@ -468,12 +639,13 @@ def _process_digitalpa(
     documents_dir: Path | None,
     resolver: Resolver | None,
     clock: Callable[[], float],
-) -> None:
+) -> DocumentDownloadError | None:
     """Legge la pagina DigitalPA della gara, registra un documento per file e lo scarica.
 
     La riga della piattaforma (link alla pagina) resta: se la pagina non si legge o cambia
     formato, l'utente ha comunque il link. Un file già registrato segue le regole di
-    `_needs_download` (nessun nuovo download se è già su disco).
+    `_needs_download` (nessun nuovo download se è già su disco). Restituisce l'errore di
+    lettura della pagina, oppure `None`.
     """
     own_client = client is None
     http = client or _new_client(config)
@@ -484,7 +656,7 @@ def _process_digitalpa(
             logger.warning(
                 "Pagina DigitalPA della gara %s non letta: %s", tender.publication_number, exc
             )
-            return
+            return exc
         found = parse_tender_documents(page, page_url)
         logger.info(
             "Gara %s: %d documenti sulla pagina DigitalPA", tender.publication_number, len(found)
@@ -505,6 +677,7 @@ def _process_digitalpa(
                 _download_into(
                     document, tender, item.url, http, config, documents_dir, resolver, clock
                 )
+        return None
     finally:
         if own_client:
             http.close()

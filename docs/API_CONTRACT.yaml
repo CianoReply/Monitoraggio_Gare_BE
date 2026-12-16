@@ -240,6 +240,88 @@ paths:
         "404": {$ref: '#/components/responses/NotFound'}
         "422": {$ref: '#/components/responses/ValidationError'}
 
+  /tenders/{id}/documents/download:
+    post:
+      tags: [tenders]
+      operationId: downloadTenderDocuments
+      summary: Scarica gli allegati della gara
+      description: |
+        Scarica ora gli allegati della gara (T7.2): tasto "Scarica allegati" del frontend e agente.
+        Il job giornaliero registra solo i link, senza scaricare. Risponde sempre `200` con un esito
+        e un messaggio in italiano da mostrare o restituire all'agente, anche quando la gara non
+        consente il download (`not_available`: piattaforma non supportata o nessun link).
+        `404` solo se la gara non esiste. File già scaricati non si riscaricano.
+      parameters:
+        - {$ref: '#/components/parameters/TenderId'}
+      responses:
+        "200":
+          description: Esito del download e documenti della gara.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DocumentsDownload'}
+              examples:
+                downloaded:
+                  value:
+                    tender_id: 101
+                    outcome: downloaded
+                    message: "Scaricati 1 allegati del bando di gara 849767-2026."
+                    downloaded_count: 1
+                    items:
+                      - id: 21
+                        tender_id: 101
+                        name: "Disciplinare gara IBM.pdf"
+                        url: "https://crui.acquistitelematici.it/tender/documenti/870/Disciplinare%20gara%20IBM.pdf?dmsDoc=true"
+                        status: downloaded
+                        local_path: "/data/documents/849767-2026/21_Disciplinare gara IBM.pdf"
+                        downloaded_at: "2026-12-16T10:05:00+00:00"
+                not_available:
+                  value:
+                    tender_id: 102
+                    outcome: not_available
+                    message: "Il bando di gara selezionato (859733-2026) non consente il download automatico degli allegati: sono pubblicati sulla piattaforma piattaformaacquisti.rai.it, che non ne permette lo scaricamento automatico (accesso dal sito della piattaforma). Puoi consultarli qui: https://piattaformaacquisti.rai.it/PortaleAppalti/it/procedure/codice/G50457"
+                    downloaded_count: 0
+                    items:
+                      - id: 22
+                        tender_id: 102
+                        name: "Documenti di gara (piattaforma)"
+                        url: "https://piattaformaacquisti.rai.it/PortaleAppalti/it/procedure/codice/G50457"
+                        status: not_accessible
+                        local_path: null
+                        downloaded_at: null
+        "404": {$ref: '#/components/responses/NotFound'}
+        "422": {$ref: '#/components/responses/ValidationError'}
+
+  /tenders/{id}/documents/{document_id}/file:
+    get:
+      tags: [tenders]
+      operationId: getTenderDocumentFile
+      summary: File di un allegato scaricato
+      description: |
+        Contenuto del file (T7.2), con il nome originale. `404` (`tender_not_found`,
+        `document_not_found`) se la gara o il documento non esistono; `409`
+        (`document_not_downloaded`) se il file non è ancora stato scaricato.
+      parameters:
+        - {$ref: '#/components/parameters/TenderId'}
+        - name: document_id
+          in: path
+          required: true
+          schema: {type: integer, minimum: 1}
+          example: 21
+      responses:
+        "200":
+          description: Il file.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409":
+          description: Documento non ancora scaricato (codice `document_not_downloaded`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: document_not_downloaded, message: "Il documento \"Disciplinare.pdf\" non è ancora stato scaricato: richiedi prima il download con POST /tenders/101/documents/download."}
+        "422": {$ref: '#/components/responses/ValidationError'}
+
   /tenders/{id}/report:
     get:
       tags: [reports]
@@ -667,6 +749,17 @@ components:
       type: object
       required: [items]
       properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Document'}
+    DocumentsDownload:
+      type: object
+      required: [tender_id, outcome, message, downloaded_count, items]
+      properties:
+        tender_id: {type: integer}
+        outcome: {type: string, enum: [downloaded, partial, not_available, retry_later, not_relevant]}
+        message: {type: string, description: Messaggio in italiano per l'utente o l'agente.}
+        downloaded_count: {type: integer, minimum: 0}
         items:
           type: array
           items: {$ref: '#/components/schemas/Document'}

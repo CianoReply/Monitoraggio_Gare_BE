@@ -15,6 +15,8 @@ EXPECTED_OPERATIONS = {
     ("get", "/tenders"),
     ("get", "/tenders/{id}"),
     ("get", "/tenders/{id}/documents"),
+    ("post", "/tenders/{id}/documents/download"),
+    ("get", "/tenders/{id}/documents/{document_id}/file"),
     ("get", "/tenders/{id}/report"),
     ("post", "/tenders/{id}/report"),
     ("patch", "/reports/{id}/fields/{field_id}"),
@@ -47,7 +49,10 @@ def test_every_endpoint_has_example_and_success_response(spec: dict) -> None:
                 continue
             ok = [code for code in op["responses"] if code.startswith("2")]
             assert ok, f"{method} {path}: nessuna risposta di successo"
-            content = op["responses"][ok[0]]["content"]["application/json"]
+            content = op["responses"][ok[0]]["content"]
+            if "application/json" not in content:  # file binario (T7.2)
+                continue
+            content = content["application/json"]
             assert "example" in content or "examples" in content, (
                 f"{method} {path}: manca l'esempio"
             )
