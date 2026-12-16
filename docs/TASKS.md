@@ -492,3 +492,19 @@ Branch unico `feat/ricerca-semantica` (contratto approvato nel primo commit, poi
 - Finito quando:
   - [ ] prova su gare reali ("cybersecurity" contro gare che parlano di "SOC") documentata e soglia `min_similarity` tarata
 
+---
+
+## Documenti dalle piattaforme – Fase 7 (prova di fattibilità)
+
+### T7.1 – Connettore DigitalPA
+- Responsabile: DEV-2
+- Stato: [~] in corso (PR aperta)
+- Dipende da: T2.4
+- Branch: feat/documenti-digitalpa
+- Durata stimata: 1,5 ore (prova da presentare)
+- Obiettivo: scaricare in automatico i documenti di gara pubblicati sulle piattaforme DigitalPA (`*.acquistitelematici.it`), seconda piattaforma per numero di bandi IT su TED (34 su 332, 16/09–15/12/2026) e la prima senza robots.txt restrittivo né CAPTCHA.
+- Finito quando:
+  - [x] per un link `/tender/<id>` ogni documento della pagina ha una riga in `documents` ed è scaricato con i limiti di T2.4
+  - [x] se la pagina non si legge resta il link alla piattaforma
+  - [x] prova reale su una gara recente (CRUI 183: 9 file su 9)
+
