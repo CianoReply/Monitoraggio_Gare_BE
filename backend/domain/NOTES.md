@@ -64,6 +64,14 @@ T2.1 schema e migrazioni · T2.2 filtri · T2.3 punteggio · T2.4 documenti · T
 - File in `$DOCUMENTS_DIR/<publication_number>/<id>_<nome>` (`DOCUMENTS_DIR`, predefinita `/data/documents`): il prefisso con l'id del documento evita collisioni, i nomi sono ripuliti da percorsi e caratteri speciali e accorciati a 200 caratteri mantenendo l'estensione. `url` e `name` del documento restano quelli del link dell'avviso anche se c'è stato un redirect.
 - Limiti noti, senza migrazioni: non c'è un vincolo UNIQUE(tender_id, url), quindi si presume un solo job alla volta; un documento `pending` si riprova a ogni chiamata, senza limite di tentativi.
 
+## Documenti dalle piattaforme: DigitalPA (T7.1)
+- Se `documents_url` è la pagina di una gara DigitalPA (`https://<ente>.acquistitelematici.it/tender/<id>`, `digitalpa.is_digitalpa_tender_url`), `process_tender_documents` legge la pagina pubblica (`documents.fetch_page`: stessi controlli SSRF, solo 200, massimo 5 MB, nessun redirect) e registra una riga in `documents` per ogni file, scaricato con `download_document` (stessi limiti di T2.4). La riga della piattaforma con il link alla pagina resta sempre.
+- L'elenco viene dall'attributo `docs` (JSON in base64) del componente `dms-tender-fe-list`: bando, disciplinare, capitolato, schema di contratto, ecc.; link `/tender/documenti/<id>/<nome>?dmsDoc=true`. Si aggiungono i moduli da compilare `/tender/moduli/<id>/<nome>`. Documenti con `docIsEmpty=1` esclusi.
+- Pagina non leggibile o formato cambiato: nessun file, resta il link alla piattaforma (warning nel log). File non scaricato per errore temporaneo: `pending`, riprovato al giro dopo.
+- Verificato dal vivo il 2026-12-16 sulla gara CRUI 183 (TED 849767-2026): 9 file su 9, dimensioni uguali a quelle dichiarate. robots.txt delle istanze viste: vietato solo `/registrazione`.
+- Altre piattaforme escluse per ora: Maggioli PortaleAppalti, Jaggaer, MEPA (robots.txt che vieta l'accesso e/o CAPTCHA), TuttoGare (robots.txt vieta `/allegati/`).
+- Limiti: nessuna pausa tra i download della stessa gara; il formato della pagina è interno a DigitalPA e può cambiare senza preavviso.
+
 ## Registro delle esecuzioni (T1.5)
 - In `repository.py` (solo `flush`): `start_run(session, run_date, now=None)`, `finish_run(session, run, status=success|failed, fetched_count, new_count, updated_count, relevant_count, error_message, now=None)`, `get_running_run`, `has_successful_run(session, run_date)`, `last_successful_run_date`, `list_runs(session, limit=20)` (più recenti prima, per `GET /runs`).
 

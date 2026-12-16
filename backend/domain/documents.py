@@ -41,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.domain.config import DocumentsConfig, load_documents_config
+from backend.domain.digitalpa import is_digitalpa_tender_url, parse_tender_documents
 from backend.domain.models import Document, DocumentStatus, Tender, utcnow
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ MISSING_LINK_DOCUMENT_NAME = "Documenti di gara (nessun link)"
 CHUNK_SIZE = 64 * 1024
 USER_AGENT = "radar-gare-it/0.1 (monitoraggio gare pubbliche)"
 MAX_FILENAME_LENGTH = 200
+MAX_PAGE_BYTES = 5 * 1024 * 1024  # pagina HTML di una piattaforma (T7.1)
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 TEMPORARY_STATUSES = frozenset({408, 429})
 # Contenuti che non sono file ma pagine web (es. la pagina di login di una piattaforma).
@@ -384,6 +386,8 @@ def process_tender_documents(
       disco) o `not_accessible` (errore permanente) non si riprova; un `pending` (errore
       temporaneo) o un `downloaded` il cui file è sparito sì.
       Piattaforma o nessun link: riga `not_accessible`, nessun download.
+    - Pagina di gara DigitalPA (T7.1): oltre alla riga della piattaforma, una riga per ogni
+      documento elencato nella pagina, scaricato con le stesse regole dei link diretti.
     - È idempotente (nessun duplicato per la stessa gara e lo stesso link). Fa solo `flush`.
     Restituisce tutti i documenti della gara.
     """
@@ -409,8 +413,110 @@ def process_tender_documents(
 
     if kind is LinkKind.DIRECT_FILE and url and _needs_download(document, is_new=is_new):
         _download_into(document, tender, url, client, config, documents_dir, resolver, clock)
+    elif kind is LinkKind.PLATFORM and is_digitalpa_tender_url(url):
+        _process_digitalpa(
+            session, tender, url or "", client, config, documents_dir, resolver, clock
+        )
     session.flush()
     return list(tender.documents)
+
+
+# --- Piattaforme con documenti pubblici (T7.1) ---
+
+
+def fetch_page(
+    client: httpx.Client,
+    url: str,
+    *,
+    max_bytes: int = MAX_PAGE_BYTES,
+    resolver: Resolver | None = None,
+) -> str:
+    """Scarica la pagina HTML pubblica `url` (senza reindirizzamenti) e ne restituisce il testo.
+
+    Stessi controlli sull'indirizzo dei download (`check_public_url`); solo lo status 200 è un
+    successo e la pagina oltre `max_bytes` è rifiutata. Errori come `DocumentDownloadError`.
+    """
+    check_public_url(url, resolver)
+    try:
+        with client.stream("GET", url, follow_redirects=False) as response:
+            if response.status_code != 200:
+                raise DocumentDownloadError(
+                    f"Il server ha risposto {response.status_code} per {safe_url(url)}",
+                    temporary=response.status_code >= 500
+                    or response.status_code in TEMPORARY_STATUSES,
+                )
+            body = bytearray()
+            for chunk in response.iter_bytes(CHUNK_SIZE):
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise DocumentTooLargeError(f"Pagina troppo grande: {safe_url(url)}")
+            return body.decode(response.encoding or "utf-8", errors="replace")
+    except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+        raise DocumentDownloadError(
+            f"Pagina non letta {safe_url(url)}: {exc}", temporary=True
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise DocumentDownloadError(f"Pagina non letta {safe_url(url)}: {exc}") from exc
+
+
+def _process_digitalpa(
+    session: Session,
+    tender: Tender,
+    page_url: str,
+    client: httpx.Client | None,
+    config: DocumentsConfig,
+    documents_dir: Path | None,
+    resolver: Resolver | None,
+    clock: Callable[[], float],
+) -> None:
+    """Legge la pagina DigitalPA della gara, registra un documento per file e lo scarica.
+
+    La riga della piattaforma (link alla pagina) resta: se la pagina non si legge o cambia
+    formato, l'utente ha comunque il link. Un file già registrato segue le regole di
+    `_needs_download` (nessun nuovo download se è già su disco).
+    """
+    own_client = client is None
+    http = client or _new_client(config)
+    try:
+        try:
+            page = fetch_page(http, page_url, resolver=resolver)
+        except DocumentDownloadError as exc:
+            logger.warning(
+                "Pagina DigitalPA della gara %s non letta: %s", tender.publication_number, exc
+            )
+            return
+        found = parse_tender_documents(page, page_url)
+        logger.info(
+            "Gara %s: %d documenti sulla pagina DigitalPA", tender.publication_number, len(found)
+        )
+        for item in found:
+            document = _existing_document(session, tender, item.url)
+            is_new = document is None
+            if document is None:
+                document = Document(
+                    tender=tender,
+                    name=_safe_name(item.name, "documento"),
+                    url=item.url,
+                    status=DocumentStatus.PENDING,
+                )
+                session.add(document)
+                session.flush()
+            if _needs_download(document, is_new=is_new):
+                _download_into(
+                    document, tender, item.url, http, config, documents_dir, resolver, clock
+                )
+    finally:
+        if own_client:
+            http.close()
+
+
+def _new_client(config: DocumentsConfig) -> httpx.Client:
+    return httpx.Client(
+        timeout=config.request_timeout_seconds,
+        follow_redirects=False,
+        trust_env=False,  # niente proxy né certificati dall'ambiente (HTTP(S)_PROXY, SSL_CERT_FILE)
+        headers={"User-Agent": USER_AGENT},
+    )
 
 
 def _download_into(
@@ -425,12 +531,7 @@ def _download_into(
 ) -> None:
     destination = document_file_path(document, tender, documents_dir)
     own_client = client is None
-    http = client or httpx.Client(
-        timeout=config.request_timeout_seconds,
-        follow_redirects=False,
-        trust_env=False,  # niente proxy né certificati dall'ambiente (HTTP(S)_PROXY, SSL_CERT_FILE)
-        headers={"User-Agent": USER_AGENT},
-    )
+    http = client or _new_client(config)
     try:
         download_document(
             http,
