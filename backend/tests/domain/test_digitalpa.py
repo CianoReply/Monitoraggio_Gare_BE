@@ -24,6 +24,9 @@ from backend.domain.documents import (
     PLATFORM_DOCUMENT_NAME,
     DocumentDownloadError,
     DocumentTooLargeError,
+    DownloadOutcome,
+    document_file,
+    download_tender_documents,
     fetch_page,
     process_tender_documents,
 )
@@ -242,3 +245,154 @@ def test_digitalpa_failed_file_is_pending(
         session, tender, make_client(handler), config=config, documents_dir=tmp_path
     )
     assert files and all(d.status is DocumentStatus.PENDING for d in files)
+
+
+# --- Job senza download e download su richiesta (T7.2) ---
+
+
+def test_job_mode_registers_only_the_link_without_network(
+    session: Session, tmp_path: Path, config: DocumentsConfig
+) -> None:
+    def forbidden(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"nessuna richiesta attesa, ricevuta {request.url}")
+
+    tender = add_tender(session)
+    docs = process_tender_documents(
+        session,
+        tender,
+        make_client(forbidden),
+        config=config,
+        documents_dir=tmp_path,
+        download=False,
+    )
+    assert [(d.name, d.status) for d in docs] == [
+        (PLATFORM_DOCUMENT_NAME, DocumentStatus.NOT_ACCESSIBLE)
+    ]
+
+
+def test_job_mode_leaves_direct_file_pending(
+    session: Session, tmp_path: Path, config: DocumentsConfig
+) -> None:
+    tender = add_tender(session, url="https://ente.example.invalid/Disciplinare.pdf")
+    docs = process_tender_documents(
+        session,
+        tender,
+        make_client(lambda r: httpx.Response(500)),
+        config=config,
+        documents_dir=tmp_path,
+        download=False,
+    )
+    assert [d.status for d in docs] == [DocumentStatus.PENDING]
+    assert not any(tmp_path.iterdir())
+
+
+def test_download_on_request_digitalpa(
+    session: Session, tmp_path: Path, config: DocumentsConfig, page_html: str
+) -> None:
+    tender = add_tender(session)
+    result = download_tender_documents(
+        session,
+        tender,
+        make_client(platform_handler(page_html, [])),
+        config=config,
+        documents_dir=tmp_path,
+    )
+    assert result.outcome is DownloadOutcome.DOWNLOADED
+    assert result.downloaded_count == len(EXPECTED)
+    assert result.message == f"Scaricati {len(EXPECTED)} allegati del bando di gara 849767-2026."
+    for document in result.documents[1:]:
+        assert document_file(document, tmp_path) is not None
+
+
+def test_download_on_request_unsupported_platform_has_clear_message(
+    session: Session, tmp_path: Path, config: DocumentsConfig
+) -> None:
+    url = "https://piattaformaacquisti.rai.it/PortaleAppalti/it/procedure/codice/G50457"
+    tender = add_tender(session, url=url)
+    result = download_tender_documents(
+        session,
+        tender,
+        make_client(lambda r: httpx.Response(500)),
+        config=config,
+        documents_dir=tmp_path,
+    )
+    assert result.outcome is DownloadOutcome.NOT_AVAILABLE
+    assert result.downloaded_count == 0
+    assert result.message.startswith(
+        "Il bando di gara selezionato (849767-2026) non consente il download automatico"
+    )
+    assert "piattaformaacquisti.rai.it" in result.message and url in result.message
+
+
+def test_download_on_request_without_link(
+    session: Session, tmp_path: Path, config: DocumentsConfig
+) -> None:
+    tender = add_tender(session, url="")
+    result = download_tender_documents(
+        session,
+        tender,
+        make_client(lambda r: httpx.Response(500)),
+        config=config,
+        documents_dir=tmp_path,
+    )
+    assert result.outcome is DownloadOutcome.NOT_AVAILABLE
+    assert "non indica dove sono pubblicati" in result.message
+    assert tender.ted_url in result.message
+
+
+def test_download_on_request_site_down_is_retry_later(
+    session: Session, tmp_path: Path, config: DocumentsConfig
+) -> None:
+    tender = add_tender(session)
+    result = download_tender_documents(
+        session,
+        tender,
+        make_client(lambda r: httpx.Response(503)),
+        config=config,
+        documents_dir=tmp_path,
+    )
+    assert result.outcome is DownloadOutcome.RETRY_LATER
+    assert "riprova più tardi" in result.message
+
+
+def test_download_on_request_partial(
+    session: Session, tmp_path: Path, config: DocumentsConfig, page_html: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/tender/183":
+            return httpx.Response(200, text=page_html)
+        if "Capitolato" in request.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, content=PDF_BYTES)
+
+    tender = add_tender(session)
+    result = download_tender_documents(
+        session, tender, make_client(handler), config=config, documents_dir=tmp_path
+    )
+    assert result.outcome is DownloadOutcome.PARTIAL
+    assert result.downloaded_count == len(EXPECTED) - 1
+    assert result.message.startswith(f"Scaricati {len(EXPECTED) - 1} allegati su {len(EXPECTED)}")
+
+
+def test_download_on_request_not_relevant(session: Session, config: DocumentsConfig) -> None:
+    tender, _ = upsert_tender(
+        session,
+        make_tender(publication_number="000009-2026", documents_url=PAGE_URL),
+        TenderEvaluation(1, False),
+    )
+    result = download_tender_documents(session, tender, config=config)
+    assert result.outcome is DownloadOutcome.NOT_RELEVANT
+    assert result.documents == [] and "non è tra le gare pertinenti" in result.message
+
+
+def test_document_file_refuses_paths_outside_documents_dir(
+    session: Session, tmp_path: Path, config: DocumentsConfig
+) -> None:
+    outside = tmp_path / "fuori.pdf"
+    outside.write_bytes(PDF_BYTES)
+    tender = add_tender(session)
+    document = process_tender_documents(session, tender, config=config, download=False)[0]
+    document.status = DocumentStatus.DOWNLOADED
+    document.local_path = str(outside)
+    assert document_file(document, tmp_path / "documenti") is None
+    assert document_file(document, tmp_path) == outside.resolve()

@@ -48,3 +48,9 @@ Configura il log JSON; all'avvio chiude `failed` le esecuzioni rimaste `running`
 - `similarity` e `match` sugli item e `not_embedded` sulla lista compaiono solo con `semantic`/`hybrid` (`response_model_exclude_unset`); `GET /tenders/{id}` non li ha.
 - `deps.get_query_embedder`: client da `EMBEDDING_*`, con cache LRU (256 frasi) dei vettori delle query. Non configurato o servizio giù: `503` `semantic_search_unavailable`; nei log solo il tipo di errore, mai la query.
 - Test: `backend/tests/test_api_semantic.py` (embedding finto `backend/tests/embedding_helpers.py`, override di `get_query_embedder`).
+
+## Allegati su richiesta (T7.2)
+- `POST /tenders/{id}/documents/download` (agente e altri client): scarica ora gli allegati con `documents.download_tender_documents` e risponde sempre `200` con `outcome`, `message` (italiano, da restituire così com'è all'agente), `downloaded_count` e `items`. `404` solo se la gara non esiste. La richiesta è sincrona: può durare decine di secondi su gare con molti file.
+- `GET /tenders/{id}/documents/{document_id}/file`: il file con il nome originale; `404 document_not_found`, `409 document_not_downloaded` (messaggio che indica di chiamare prima il download).
+- Frontend: `POST /api/tenders/{id}/documents/download` (tasto "Scarica allegati") restituisce esito, messaggio e la gara aggiornata; nei documenti `downloaded` c'è `file_url` (`/api/tenders/{id}/documents/{document_id}/file`).
+- Il downloader è la dipendenza `tenders.get_documents_downloader`, sostituita nei test (nessuna rete).

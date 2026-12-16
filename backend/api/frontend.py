@@ -15,11 +15,13 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_now, get_session
 from backend.api.errors import ApiError
+from backend.api.tenders import Downloader, get_document_file, get_documents_downloader
 from backend.domain import repository, workflow
 from backend.domain.models import (
     DecisionStatus,
@@ -57,6 +59,17 @@ class FeDocument(BaseModel):
     name: str
     status: Literal["downloaded", "unavailable"]
     url: str
+    # T7.2: link al file scaricato sul server (solo per `downloaded`), per aprirlo dall'app
+    file_url: str | None = None
+
+
+class FeDocumentsDownload(BaseModel):
+    """Esito del tasto "Scarica allegati" (T7.2), con la gara aggiornata."""
+
+    outcome: Literal["downloaded", "partial", "not_available", "retry_later", "not_relevant"]
+    message: str
+    downloaded_count: int
+    tender: "FeTender"
 
 
 class FeReportField(BaseModel):
@@ -155,6 +168,11 @@ def to_fe_documents(tender: Tender) -> list[FeDocument]:
             name=d.name,
             status="downloaded" if d.status is DocumentStatus.DOWNLOADED else "unavailable",
             url=d.url or tender.documents_url or tender.ted_url,
+            file_url=(
+                f"/api/tenders/{tender.id}/documents/{d.id}/file"
+                if d.status is DocumentStatus.DOWNLOADED
+                else None
+            ),
         )
         for d in tender.documents
     ]
@@ -341,3 +359,32 @@ def patch_report_field(
     session.commit()
     session.refresh(tender)
     return to_fe_tender(tender)
+
+
+@router.post("/tenders/{tender_id}/documents/download")
+def post_documents_download(
+    tender_id: str,
+    session: SessionDep,
+    downloader: Annotated[Downloader, Depends(get_documents_downloader)],
+) -> FeDocumentsDownload:
+    """Tasto "Scarica allegati" del singolo bando (T7.2): scarica ora, con messaggio chiaro."""
+    tender = load_tender(session, tender_id)
+    result = downloader(session, tender)
+    session.commit()
+    session.refresh(tender)
+    return FeDocumentsDownload(
+        outcome=result.outcome.value,
+        message=result.message,
+        downloaded_count=result.downloaded_count,
+        tender=to_fe_tender(tender),
+    )
+
+
+@router.get("/tenders/{tender_id}/documents/{document_id}/file")
+def get_frontend_document_file(
+    tender_id: str, document_id: str, session: SessionDep
+) -> FileResponse:
+    tender = load_tender(session, tender_id)
+    if not document_id.isdigit() or int(document_id) > MAX_ID:
+        raise ApiError(404, "document_not_found", f"Documento {document_id[:40]} non trovato.")
+    return get_document_file(tender.id, int(document_id), session)

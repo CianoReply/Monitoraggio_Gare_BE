@@ -72,6 +72,11 @@ T2.1 schema e migrazioni · T2.2 filtri · T2.3 punteggio · T2.4 documenti · T
 - Altre piattaforme escluse per ora: Maggioli PortaleAppalti, Jaggaer, MEPA (robots.txt che vieta l'accesso e/o CAPTCHA), TuttoGare (robots.txt vieta `/allegati/`).
 - Limiti: nessuna pausa tra i download della stessa gara; il formato della pagina è interno a DigitalPA e può cambiare senza preavviso.
 
+## Download su richiesta (T7.2)
+- Il job giornaliero chiama `process_tender_documents(..., download=False)`: registra solo il link (un link diretto a un file resta `pending`), senza scaricare né leggere pagine, per non riempire il disco.
+- `documents.download_tender_documents(session, tender, client=None, ...) -> DocumentsDownloadResult` scarica ora (tasto "Scarica allegati" e agente) con le regole di T2.4/T7.1. Esiti `DownloadOutcome`: `downloaded`, `partial`, `not_available` (piattaforma non supportata, nessun link, file non scaricabile), `retry_later` (sito che non risponde), `not_relevant`; sempre con un messaggio in italiano che, se il download non è possibile, spiega perché e dà il link da aprire.
+- `documents.document_file(document, root=None) -> Path | None`: file su disco solo se `downloaded`, esistente e dentro `DOCUMENTS_DIR`.
+
 ## Registro delle esecuzioni (T1.5)
 - In `repository.py` (solo `flush`): `start_run(session, run_date, now=None)`, `finish_run(session, run, status=success|failed, fetched_count, new_count, updated_count, relevant_count, error_message, now=None)`, `get_running_run`, `has_successful_run(session, run_date)`, `last_successful_run_date`, `list_runs(session, limit=20)` (più recenti prima, per `GET /runs`).
 

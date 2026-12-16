@@ -508,3 +508,16 @@ Branch unico `feat/ricerca-semantica` (contratto approvato nel primo commit, poi
   - [x] se la pagina non si legge resta il link alla piattaforma
   - [x] prova reale su una gara recente (CRUI 183: 9 file su 9)
 
+### T7.2 – Download degli allegati su richiesta (tasto e agente)
+- Responsabile: DEV-2 (dominio), con modifiche concordate in ingestion (DEV-1) e api (DEV-3)
+- Stato: [~] in corso (PR aperta; il contratto API va approvato dai tre dev)
+- Dipende da: T7.1
+- Branch: feat/documenti-digitalpa
+- Obiettivo: il job non scarica più gli allegati; si scaricano dal singolo bando (tasto "Scarica allegati") o su richiesta dell'agente, con un messaggio chiaro quando non è possibile.
+- Finito quando:
+  - [x] il job registra solo i link (`download=False`)
+  - [x] `POST /tenders/{id}/documents/download` e `GET /tenders/{id}/documents/{document_id}/file` nel contratto e nel codice
+  - [x] equivalenti per il frontend: `POST /api/tenders/{id}/documents/download`, `file_url` nei documenti scaricati
+  - [ ] tasto "Scarica allegati" nel frontend (repository Monitoraggio_Gare_FE)
+  - [ ] strumento dell'agente che chiama l'endpoint (repository Monitoraggio_Gare_Agent)
+

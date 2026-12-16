@@ -1,23 +1,27 @@
 """Endpoint delle gare e dei loro documenti."""
 
 import logging
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from backend.api.convert import aware
 from backend.api.deps import QueryEmbedder, get_query_embedder, get_session
 from backend.api.errors import ApiError, error_responses
 from backend.api.schemas import (
+    INT32_MAX,
     MAX_AMOUNT,
     NO_NUL,
     YEAR_RANGE,
     Document,
     DocumentList,
+    DocumentsDownload,
     PageNumber,
     PositiveId,
     ReportStatusFilter,
@@ -26,6 +30,11 @@ from backend.api.schemas import (
     at_most,
 )
 from backend.domain import repository
+from backend.domain.documents import (
+    DocumentsDownloadResult,
+    document_file,
+    download_tender_documents,
+)
 from backend.domain.embeddings import EmbeddingError
 from backend.domain.models import Document as DocumentModel
 from backend.domain.models import Tender as TenderModel
@@ -201,3 +210,79 @@ def list_tender_documents(
         raise tender_not_found(id)
     documents = sorted(tender.documents, key=lambda d: d.id)
     return DocumentList(items=[_document_from_model(d) for d in documents])
+
+
+# --- Download degli allegati su richiesta (T7.2): tasto del frontend e agente ---
+
+Downloader = Callable[..., DocumentsDownloadResult]
+
+
+def get_documents_downloader() -> Downloader:
+    """Funzione che scarica gli allegati; sostituibile nei test (nessuna rete)."""
+    return download_tender_documents
+
+
+@router.post(
+    "/tenders/{id}/documents/download",
+    operation_id="downloadTenderDocuments",
+    summary="Scarica gli allegati della gara",
+    response_model=DocumentsDownload,
+    responses=error_responses(404, 422),
+)
+def download_documents(
+    id: PositiveId,
+    session: Annotated[Session, Depends(get_session)],
+    downloader: Annotated[Downloader, Depends(get_documents_downloader)],
+) -> DocumentsDownload:
+    tender = repository.get_tender(session, id)
+    if tender is None:
+        raise tender_not_found(id)
+    result = downloader(session, tender)
+    session.commit()
+    return DocumentsDownload(
+        tender_id=tender.id,
+        outcome=result.outcome.value,
+        message=result.message,
+        downloaded_count=result.downloaded_count,
+        items=[_document_from_model(d) for d in sorted(tender.documents, key=lambda d: d.id)],
+    )
+
+
+@router.get(
+    "/tenders/{id}/documents/{document_id}/file",
+    operation_id="getTenderDocumentFile",
+    summary="File di un allegato scaricato",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            }
+        },
+        **error_responses(404, 409, 422),
+    },
+)
+def get_document_file(
+    id: PositiveId,
+    document_id: Annotated[int, Path(ge=1), at_most(INT32_MAX)],
+    session: Annotated[Session, Depends(get_session)],
+) -> FileResponse:
+    tender = repository.get_tender(session, id)
+    if tender is None:
+        raise tender_not_found(id)
+    document = next((d for d in tender.documents if d.id == document_id), None)
+    if document is None:
+        raise ApiError(
+            404,
+            "document_not_found",
+            f"Il documento {document_id} non appartiene alla gara {id}.",
+        )
+    path = document_file(document)
+    if path is None:
+        raise ApiError(
+            409,
+            "document_not_downloaded",
+            f'Il documento "{document.name}" non è ancora stato scaricato: richiedi prima il '
+            f"download con POST /tenders/{id}/documents/download.",
+        )
+    return FileResponse(path, filename=document.name)
